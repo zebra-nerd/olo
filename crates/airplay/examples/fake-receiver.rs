@@ -6,7 +6,8 @@
 //! [SECONDS [NAME…]]`. It listens on the loopback only, shows nothing,
 //! pairs with the code 1234 and "plays" each film for SECONDS (600 if
 //! not said). Each NAME is a receiver ("Front Room" if none is given),
-//! a Chromecast if it begins with `cast:` ("cast:Kitchen").
+//! a Chromecast if it begins with `cast:` ("cast:Kitchen"), one with only
+//! the AirPlay from before AirPlay 2 if with `older:`.
 //!
 //! It prints the line that points Olo's programs at it in place of the
 //! network: `OLO_AIRPLAY_RECEIVERS=…`. With that, `OLO_AIRPLAY_DIR`
@@ -18,7 +19,8 @@
 //! `OLO_AIRPLAY_KEEP=DIR`: once the sender stops, what came is written
 //! there as it came, the pictures as an MP4 (NAME-N.mp4, each shown for
 //! as long as its stamp says) and the sound as a WAV (NAME-N.wav), with a
-//! line saying how many pictures, how far apart, and how much sound.
+//! line saying how many pictures, how far apart, and how much sound. (An
+//! older receiver's is the stream it fetched, NAME-N.ts.)
 
 use std::{
     path::PathBuf,
@@ -26,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-use olo_airplay::{cast, mirror::fake::Shown, pairing, play};
+use olo_airplay::{cast, mirror::fake::Shown, older, pairing, play};
 
 /// The parameter sets out of an `avcC` record.
 fn sets(avcc: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
@@ -171,6 +173,34 @@ fn chromecast(name: &str, seconds: u64, kept_in: Option<PathBuf>) -> String {
     format!("{name}=cast:{}", cast::fake::serve(tv))
 }
 
+/// A receiver with only the older AirPlay, called `name`: where it is,
+/// as Olo's programs are told, with an old Apple TV's features.
+fn from_before(name: &str, seconds: u64, kept_in: Option<PathBuf>) -> String {
+    let tv = Arc::new(Mutex::new(older::fake::Tv::new("1234")));
+    tv.lock().unwrap().film = seconds as f64;
+    if let Some(dir) = kept_in {
+        let (tv, name) = (tv.clone(), name.to_owned());
+        std::thread::spawn(move || {
+            let mut n = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let mut tv = tv.lock().unwrap();
+                if tv.playing || tv.list.is_empty() {
+                    continue;
+                }
+                n += 1;
+                let path = dir.join(format!("{name}-{n}.ts"));
+                let (list, pieces) = (std::mem::take(&mut tv.list), std::mem::take(&mut tv.fetched));
+                match std::fs::write(&path, pieces.iter().flat_map(|(_, bytes)| bytes).copied().collect::<Vec<u8>>()) {
+                    Ok(()) => println!("{name}: {} pieces, its list {}; in {}", pieces.len(), if list.contains("#EXT-X-ENDLIST") { "ended" } else { "not ended" }, path.display()),
+                    Err(e) => println!("{name}: not kept: {e}"),
+                }
+            }
+        });
+    }
+    format!("{name}={} 0x5A7FFFF7,0xE", older::fake::serve(tv))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let seconds = args.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(600);
@@ -184,6 +214,9 @@ fn main() {
         .map(|name| {
             if let Some(name) = name.strip_prefix("cast:") {
                 return chromecast(name, seconds, kept_in.clone());
+            }
+            if let Some(name) = name.strip_prefix("older:") {
+                return from_before(name, seconds, kept_in.clone());
             }
             let tv = Arc::new(Mutex::new(play::fake::Tv::new(Arc::new(Mutex::new(pairing::fake::Receiver::new("1234"))))));
             tv.lock().unwrap().film = Duration::from_secs(seconds);

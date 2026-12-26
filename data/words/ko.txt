@@ -12787,9 +12787,6 @@ Offline (Everything Lost)
 Offset
 오프셋
 
-Older AirPlay
-이전 버전 AirPlay
-
 Older Versions…
 이전 버전…
 
@@ -36757,8 +36754,8 @@ The accent colour of “{}” wasn’t changed: {}
 {} on {}, {}
 {}({}), {}
 
-{} only has an older AirPlay, which Olo can't send to.
-{} 기기는 이전 버전의 AirPlay만 지원하므로 Olo에서 콘텐츠를 보낼 수 없습니다.
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
+{}의 AirPlay는 이전 버전입니다. 표시되는 화면이 몇 초 늦고, 보내는 내용을 네트워크의 다른 사람이 볼 수도 있습니다.
 
 {} changed the accent colour of the project “{}” to {}
 {} 님이 “{}” 프로젝트의 강조색을 {}(으)로 바꿨습니다

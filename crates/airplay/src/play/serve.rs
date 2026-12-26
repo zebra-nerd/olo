@@ -7,12 +7,15 @@
 //! to the receiver over the enciphered connection); anything else asked
 //! of the port is "not found". The file itself crosses the network in
 //! the clear, as every film sent to a receiver by its address does.
+//!
+//! What's served needn't be a file ([`Gives`]): a screen shown live on an
+//! older AirPlay receiver goes this way too, in pieces of a second.
 
 use std::{
     fs::File,
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -23,6 +26,28 @@ use std::{
 
 use super::media::Kind;
 use crate::pairing::hap::random;
+
+/// What is served, by name, in a folder nobody could guess.
+pub(crate) trait Gives: Send + Sync {
+    /// A request answered on the connection it came on; how many bytes of
+    /// what was asked for went out.
+    fn give(&self, stream: &mut TcpStream, asked: &Asked) -> std::io::Result<u64>;
+}
+
+/// A request: its method, what in the folder it's for, and its Range.
+pub(crate) struct Asked<'a> {
+    pub method: &'a str,
+    pub name: &'a str,
+    pub range: Option<&'a str>,
+}
+
+/// One file.
+struct Film {
+    file: PathBuf,
+    name: String,
+    kind: Kind,
+    headers: &'static str,
+}
 
 pub(crate) struct Served {
     /// Where the receiver fetches it.
@@ -49,15 +74,21 @@ impl Served {
     /// `headers` (whole lines) of the receiver's own needing in every
     /// answer that has some of it.
     pub fn start(file: &Path, kind: Kind, ip: IpAddr, headers: &'static str) -> std::io::Result<Served> {
+        let name = format!("film.{}", kind.ext);
+        Served::giving(ip, &name.clone(), Arc::new(Film { file: file.to_owned(), name, kind, headers }), headers)
+    }
+
+    /// Serving what `gives` has, whose beginning is called `name`.
+    pub fn giving(ip: IpAddr, name: &str, gives: Arc<dyn Gives>, headers: &'static str) -> std::io::Result<Served> {
         let listener = TcpListener::bind((ip, 0))?;
         let at = listener.local_addr()?;
-        let path = format!("/{}/film.{}", random::<16>().iter().map(|b| format!("{b:02x}")).collect::<String>(), kind.ext);
+        let folder = format!("/{}/", random::<16>().iter().map(|b| format!("{b:02x}")).collect::<String>());
         let url = match at {
-            SocketAddr::V4(a) => format!("http://{a}{path}"),
-            SocketAddr::V6(a) => format!("http://[{}]:{}{path}", a.ip(), a.port()),
+            SocketAddr::V4(a) => format!("http://{a}{folder}{name}"),
+            SocketAddr::V6(a) => format!("http://[{}]:{}{folder}{name}", a.ip(), a.port()),
         };
         let shared = Arc::new(Shared { stop: AtomicBool::new(false), sent: AtomicU64::new(0), came: AtomicBool::new(false), open: Mutex::new(Vec::new()), headers });
-        let (theirs, file) = (shared.clone(), file.to_owned());
+        let theirs = shared.clone();
         let thread = std::thread::Builder::new().name("airplay-file".into()).spawn(move || {
             for (number, stream) in (0u64..).zip(listener.incoming()) {
                 if theirs.stop.load(Ordering::Relaxed) {
@@ -67,9 +98,9 @@ impl Served {
                 if let Ok(kept) = stream.try_clone() {
                     theirs.open.lock().unwrap().push((number, kept));
                 }
-                let (shared, file, path) = (theirs.clone(), file.clone(), path.clone());
+                let (shared, gives, folder) = (theirs.clone(), gives.clone(), folder.clone());
                 let _ = std::thread::Builder::new().name("airplay-file-conn".into()).spawn(move || {
-                    connection(&mut stream, &file, &path, kind, &shared);
+                    connection(&mut stream, &*gives, &folder, &shared);
                     // (Closed for the receiver too: the copy kept would hold it open.)
                     let _ = stream.shutdown(Shutdown::Both);
                     shared.open.lock().unwrap().retain(|(n, _)| *n != number);
@@ -107,7 +138,7 @@ impl Drop for Served {
 }
 
 /// One of the receiver's connections: its requests, one after another.
-fn connection(stream: &mut TcpStream, file: &Path, path: &str, kind: Kind, shared: &Shared) {
+fn connection(stream: &mut TcpStream, gives: &dyn Gives, folder: &str, shared: &Shared) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
     let (mut came, mut buf) = (Vec::new(), [0u8; 2048]);
@@ -128,54 +159,66 @@ fn connection(stream: &mut TcpStream, file: &Path, path: &str, kind: Kind, share
         let mut first = lines.next().unwrap_or_default().split(' ');
         let (method, asked) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
         let range = lines.filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("range")).map(|(_, v)| v.trim().to_owned());
-        if shared.stop.load(Ordering::Relaxed) || answer(stream, method, asked == path, range.as_deref(), file, kind, shared).is_err() {
+        if shared.stop.load(Ordering::Relaxed) {
             return;
         }
+        let went = match asked.strip_prefix(folder) {
+            Some(name) => {
+                shared.came.store(true, Ordering::Relaxed);
+                gives.give(stream, &Asked { method, name, range: range.as_deref() })
+            }
+            None => plain(stream, "404 Not Found", shared.headers),
+        };
+        match went {
+            Ok(sent) => shared.sent.fetch_add(sent, Ordering::Relaxed),
+            Err(_) => return,
+        };
     }
 }
 
-fn plain(stream: &mut TcpStream, status: &str, more: &str) -> std::io::Result<()> {
-    stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n{more}Connection: keep-alive\r\n\r\n").as_bytes())
+pub(crate) fn plain(stream: &mut TcpStream, status: &str, more: &str) -> std::io::Result<u64> {
+    stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n{more}Connection: keep-alive\r\n\r\n").as_bytes()).map(|()| 0)
 }
 
-fn answer(stream: &mut TcpStream, method: &str, ours: bool, range: Option<&str>, file: &Path, kind: Kind, shared: &Shared) -> std::io::Result<()> {
-    if !ours {
-        return plain(stream, "404 Not Found", shared.headers);
+impl Gives for Film {
+    fn give(&self, stream: &mut TcpStream, &Asked { method, name, range }: &Asked) -> std::io::Result<u64> {
+        let (kind, headers) = (self.kind, self.headers);
+        if name != self.name {
+            return plain(stream, "404 Not Found", headers);
+        }
+        // (A web page's player asks first whether it may ask for a part.)
+        if method == "OPTIONS" && !headers.is_empty() {
+            return plain(
+                stream,
+                "204 No Content",
+                &format!("{}Access-Control-Allow-Methods: GET, HEAD\r\nAccess-Control-Allow-Headers: *, Range\r\nAccess-Control-Allow-Private-Network: true\r\n", headers),
+            );
+        }
+        if method != "GET" && method != "HEAD" {
+            return plain(stream, "405 Method Not Allowed", "Allow: GET, HEAD\r\n");
+        }
+        let Ok(mut file) = File::open(&self.file) else { return plain(stream, "404 Not Found", "") };
+        let len = file.metadata()?.len();
+        let (status, from, to) = match part(range, len) {
+            Ok(Some((from, to))) => ("206 Partial Content", from, to),
+            Ok(None) => ("200 OK", 0, len.saturating_sub(1)),
+            Err(()) => return plain(stream, "416 Range Not Satisfiable", &format!("{}Content-Range: bytes */{len}\r\n", headers)),
+        };
+        let count = if len == 0 { 0 } else { to - from + 1 };
+        let mut head = format!("HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {count}\r\nAccept-Ranges: bytes\r\nConnection: keep-alive\r\n{}", kind.mime, headers);
+        if status.starts_with("206") {
+            head.push_str(&format!("Content-Range: bytes {from}-{to}/{len}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes())?;
+        if method == "HEAD" || count == 0 {
+            return Ok(0);
+        }
+        file.seek(SeekFrom::Start(from))?;
+        // (File to socket: the kernel copies it, nothing passes through here.)
+        let sent = std::io::copy(&mut file.take(count), stream)?;
+        if sent == count { Ok(sent) } else { Err(std::io::ErrorKind::UnexpectedEof.into()) }
     }
-    shared.came.store(true, Ordering::Relaxed);
-    // (A web page's player asks first whether it may ask for a part.)
-    if method == "OPTIONS" && !shared.headers.is_empty() {
-        return plain(
-            stream,
-            "204 No Content",
-            &format!("{}Access-Control-Allow-Methods: GET, HEAD\r\nAccess-Control-Allow-Headers: *, Range\r\nAccess-Control-Allow-Private-Network: true\r\n", shared.headers),
-        );
-    }
-    if method != "GET" && method != "HEAD" {
-        return plain(stream, "405 Method Not Allowed", "Allow: GET, HEAD\r\n");
-    }
-    let Ok(mut file) = File::open(file) else { return plain(stream, "404 Not Found", "") };
-    let len = file.metadata()?.len();
-    let (status, from, to) = match part(range, len) {
-        Ok(Some((from, to))) => ("206 Partial Content", from, to),
-        Ok(None) => ("200 OK", 0, len.saturating_sub(1)),
-        Err(()) => return plain(stream, "416 Range Not Satisfiable", &format!("{}Content-Range: bytes */{len}\r\n", shared.headers)),
-    };
-    let count = if len == 0 { 0 } else { to - from + 1 };
-    let mut head = format!("HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {count}\r\nAccept-Ranges: bytes\r\nConnection: keep-alive\r\n{}", kind.mime, shared.headers);
-    if status.starts_with("206") {
-        head.push_str(&format!("Content-Range: bytes {from}-{to}/{len}\r\n"));
-    }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    if method == "HEAD" || count == 0 {
-        return Ok(());
-    }
-    file.seek(SeekFrom::Start(from))?;
-    // (File to socket: the kernel copies it, nothing passes through here.)
-    let sent = std::io::copy(&mut file.take(count), stream)?;
-    shared.sent.fetch_add(sent, Ordering::Relaxed);
-    if sent == count { Ok(()) } else { Err(std::io::ErrorKind::UnexpectedEof.into()) }
 }
 
 /// The part of a file of `len` bytes a Range header asks for (first and

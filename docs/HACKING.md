@@ -24689,14 +24689,11 @@ display or a window, not yet a workspace).
   `asks_to_pair`, `older`).
 - **An older AirPlay** (`Receiver::older`): a receiver that announces
   none of AirPlay 2's features (an Apple TV of the third generation, an
-  app that says it is one) pairs another way, and never answers the
-  pairing here. AirScreen on a phone is one: it shows a code once it's
-  asked with a session id, and HomeKit's first message gets no answer
-  from it with or without one. So it's listed and called that, and
-  neither `olo-airplay pair` nor Preferences asks it. One that
-  announces no features, or features that can't all be read, may have
-  AirPlay 2 and is still asked. pyatv pairs with these its "legacy"
-  way; a live screen on one would still want FairPlay.
+  app that says it is one: AirScreen on a phone) pairs another way and
+  never answers HomeKit's pairing. It's sent to its own way ("Receivers
+  from before AirPlay 2", below). One that announces no features, or
+  features that can't all be read, may have AirPlay 2 and is asked as
+  one that has.
 - `olo-airplay list [--json] [--wait SECONDS]` prints them, for people
   and agents, with "paired" beside the ones paired with, "pairs first"
   beside the ones that ask, and an older AirPlay said to be one. It
@@ -25022,6 +25019,57 @@ here from that.
   AirPlay's decibels. The receiver is told from a thread that says only
   the latest, as `Shows::set_volume` may not wait.
 
+**Receivers from before AirPlay 2** (`older`) are paired with, played on
+and shown a screen the older way, in the clear:
+
+- **Pairing** (`older::Setup`, pyatv's "legacy" one): `POST
+  /pair-pin-start` has the code shown; three messages to
+  `/pair-setup-pin` prove it both ways by SRP (`srp::OLDER`: the
+  2048-bit group, SHA-1, a key of two hashes) and swap long-term
+  Ed25519 keys under AES-128-GCM. At every connection `/pair-verify`
+  has each side sign for the connection. `older::Credentials` keeps the
+  two keys *and the code* in the same `pairings.json`, as a line that
+  begins with `older:`; `Kept::proof` says which way a pairing is.
+- **The code is a password too.** AirScreen answers `/playback-info`,
+  `/rate`, `/scrub` and `/stop` only with HTTP's Digest (user "AirPlay",
+  the code), which `Link::ask` gives when asked. Unsigned, `/stop` gets
+  a 200 and does nothing. When the receiver shows another code by now,
+  that's said ("pair with it again"). Every request names a session
+  (`X-Apple-Session-ID`); one that doesn't is never answered.
+- **A film** (`older::play`) is `POST /play` with its address, the file
+  served as for any receiver. It says nothing by itself, so it's asked
+  how it goes once a second, while a film plays. AirScreen says a film
+  that has ended is at its end and still playing. A phone with its
+  screen off, or with another app in front, takes the film and never
+  comes for it, which is said as that (`NEVER_CAME`).
+- **A screen** (`older::live`, behind `mirror::Shows` as the others) is
+  a film still being made: HTTP Live Streaming. Mirroring as Apple's
+  senders do it to these wants FairPlay, whose code is Apple's. So
+  the encoder's pictures and the computer's sound go into MPEG-TS
+  segments of a second (`older::ts`), kept in memory, ten at most, and
+  served with their list from the film server's unguessable folder
+  (`serve::Gives`). `Shows::wants_key` asks for a key frame each second
+  to cut at, and `Shows::again` sends a still screen's picture four
+  times a second, as a segment must come of it too. The sound is AAC by
+  `olo_video::aac` (the system's `libfdk-aac`, opened at run time as for
+  a recording; without it the screen is shown without sound, and that
+  said), with silence where the computer plays nothing, as a player
+  waits for sound it was told of.
+  - **It's about four seconds behind**: a player begins three segments
+    from the end. For a film or a talk, too late to work by.
+  - **`/stop` doesn't stop it.** AirScreen goes to a film's end when
+    it's told to stop, and a live one has none: it played on after the
+    sender had gone. So stopping ends the list first
+    (`#EXT-X-ENDLIST`), waits up to three seconds for the receiver to
+    have it, and then says `/stop`.
+  - The receiver was stopped there when it hasn't come for the list in
+    12 seconds.
+- **Nothing sent this way is enciphered**, film or screen, and SHA-1,
+  MD5 and a code of four digits are what the older AirPlay has. The
+  code isn't sent, but who records a Digest answer on the network can
+  try all ten thousand. Preferences and `olo-airplay pair` say that
+  others on the network could see what's sent.
+
 **From the desktop.** Preferences ▸ AirPlay & Chromecast
 (`apps/preferences/src/airplay.rs`) lists the receivers that answer
 (asked when the panel shows and by Search, on a thread, never on a
@@ -25061,14 +25109,17 @@ was asked and what it fetched; a screen mirrored on it is opened with
 the pairing's key and the sound with ours, and kept: `mirror::fake`).
 A Chromecast's is `cast::fake::Tv`: TLS with a certificate of its own,
 the apps, the film fetched, and the streams taken with some packets
-lost on purpose, put together again and decoded.
+lost on purpose, put together again and decoded. A receiver from before
+AirPlay 2 is `older::fake::Tv`, as AirScreen has been found to be: it
+ignores what names no session, asks for its code, and plays a live list
+on, whatever it's told, until the list ends.
 To look at what shows while a film plays, `cargo run --release -p
 olo-airplay --example fake-receiver [SECONDS [NAME…]]` is that
-receiver run by hand, a Chromecast for a NAME that begins with `cast:`
-(the loopback only; it prints where to pair with
+receiver run by hand, a Chromecast for a NAME that begins with `cast:`,
+one from before AirPlay 2 for `older:` (the loopback only; it prints where to pair with
 it and where to play to it; `OLO_AIRPLAY_KEEP=DIR` writes each showing
 it was sent as an MP4 and a WAV, with how many pictures and how far
-apart), with `OLO_AIRPLAY_DIR` (where plays are said, in place of the
+apart, or the stream an older one fetched, as it came), with `OLO_AIRPLAY_DIR` (where plays are said, in place of the
 runtime folder's, which is the person's too), `XDG_STATE_HOME` (the
 pairings) and `PULSE_SERVER` (`olo-fakesound`'s, whose monitor is a
 660 Hz tone) set to the test's own. `tsession start` hands its

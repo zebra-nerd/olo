@@ -12787,9 +12787,6 @@ Offline (Everything Lost)
 Offset
 偏移量
 
-Older AirPlay
-旧版 AirPlay
-
 Older Versions…
 旧版本…
 
@@ -36757,8 +36754,8 @@ The accent colour of “{}” wasn’t changed: {}
 {} on {}, {}
 {}（{}），{}
 
-{} only has an older AirPlay, which Olo can't send to.
-{} 仅支持旧版 AirPlay，Olo 无法向其发送内容。
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
+{} 的 AirPlay 版本较旧：在上面显示的屏幕会延迟几秒，并且网络上的其他人可能会看到发送给它的内容。
 
 {} changed the accent colour of the project “{}” to {}
 {} 将项目“{}”的强调色更改为 {}

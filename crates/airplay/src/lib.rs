@@ -13,7 +13,8 @@
 //! Every one of today's wants to be paired with before it takes anything
 //! ([`pairing`]: HomeKit's, with the code it shows). A film is played by
 //! its address ([`play`]): the receiver fetches it, from this computer
-//! or from the web, and plays the file's own picture and sound.
+//! or from the web, and plays the file's own picture and sound. One from
+//! before AirPlay 2 pairs and plays the way it had then ([`older`]).
 //!
 //! Nothing here is ever tried against a real receiver by a test, nor
 //! against the network a test happens to be on: a test answers its own
@@ -24,6 +25,7 @@ pub mod cast;
 pub mod dns;
 pub mod kept;
 pub mod mirror;
+pub mod older;
 pub mod pairing;
 pub mod play;
 mod receiver;
@@ -94,40 +96,64 @@ pub fn our_name() -> String {
 /// to be typed here ([`Pairing::finish`]). Dropped, the receiver takes
 /// its code down.
 pub struct Pairing {
-    http: pairing::Http,
-    setup: pairing::Setup,
+    way: Way,
     device_id: String,
     name: String,
 }
 
+/// HomeKit's pairing, or the one before it.
+enum Way {
+    HomeKit(pairing::Http, pairing::Setup),
+    Older(older::Setup),
+}
+
 impl Pairing {
-    /// Ask the receiver at `at` to show its code. Blocks while it
-    /// answers (`wait` at most for each step): off a looper.
-    pub fn begin(at: std::net::SocketAddr, device_id: &str, name: &str, wait: std::time::Duration) -> Result<Pairing, pairing::Error> {
-        let mut http = pairing::Http::connect(at, wait)?;
-        let setup = pairing::Setup::begin(&mut http)?;
-        Ok(Pairing { http, setup, device_id: device_id.to_owned(), name: name.to_owned() })
+    /// Ask the receiver at `at` to show its code; `older`: it's one from
+    /// before AirPlay 2 ([`Receiver::older`]). Blocks while it answers
+    /// (`wait` at most for each step): off a looper.
+    pub fn begin(at: std::net::SocketAddr, older: bool, device_id: &str, name: &str, wait: std::time::Duration) -> Result<Pairing, pairing::Error> {
+        let way = if older {
+            Way::Older(older::Setup::begin(older::Link::connect(at, wait)?)?)
+        } else {
+            let mut http = pairing::Http::connect(at, wait)?;
+            let setup = pairing::Setup::begin(&mut http)?;
+            Way::HomeKit(http, setup)
+        };
+        Ok(Pairing { way, device_id: device_id.to_owned(), name: name.to_owned() })
     }
 
     /// The code it shows, typed: paired, and the pairing kept. Whether
     /// the receiver signed for its key as HomeKit says (one that didn't
     /// is paired with all the same). Blocks: off a looper.
-    pub fn finish(mut self, code: &str) -> Result<bool, String> {
-        let paired = self.setup.finish(&mut self.http, code, &our_name()).map_err(|e| e.to_string())?;
+    pub fn finish(self, code: &str) -> Result<bool, String> {
+        let (credentials, id, signed) = match self.way {
+            Way::HomeKit(mut http, setup) => {
+                let paired = setup.finish(&mut http, code, &our_name()).map_err(|e| e.to_string())?;
+                (paired.credentials.to_line(), String::from_utf8_lossy(&paired.credentials.receiver_id).into_owned(), paired.signed)
+            }
+            Way::Older(setup) => {
+                let paired = setup.finish(code).map_err(|e| e.to_string())?;
+                (paired.credentials.to_line(), String::new(), paired.signed)
+            }
+        };
         // (One that announced no id: the one it gave in pairing.)
-        let device_id = if self.device_id.is_empty() { String::from_utf8_lossy(&paired.credentials.receiver_id).into_owned() } else { self.device_id };
-        kept::keep(kept::Kept { device_id, name: self.name, credentials: paired.credentials.to_line(), speaks: Speaks::AirPlay })
-            .map_err(|e| format!("paired, but the pairing couldn't be kept: {e}"))?;
-        Ok(paired.signed)
+        let device_id = if self.device_id.is_empty() { id } else { self.device_id };
+        kept::keep(kept::Kept { device_id, name: self.name, credentials, speaks: Speaks::AirPlay }).map_err(|e| format!("paired, but the pairing couldn't be kept: {e}"))?;
+        Ok(signed)
     }
 }
 
 /// Whether the receiver at `at`, paired with (`kept`), still knows this
 /// computer and is the one that was paired with. Blocks: off a looper.
 pub fn check(at: std::net::SocketAddr, kept: &kept::Kept, wait: std::time::Duration) -> Result<(), String> {
-    let credentials = kept.credentials().ok_or("its pairing here can't be read: pair with it again")?;
-    let mut http = pairing::Http::connect(at, wait).map_err(|e| e.to_string())?;
-    pairing::verify(&mut http, &credentials).map(drop).map_err(|e| e.to_string())
+    match kept.proof().ok_or("its pairing here can't be read: pair with it again")? {
+        kept::Proof::HomeKit(credentials) => {
+            let mut http = pairing::Http::connect(at, wait).map_err(|e| e.to_string())?;
+            pairing::verify(&mut http, &credentials).map(drop)
+        }
+        kept::Proof::Older(credentials) => older::check(at, &credentials, wait),
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

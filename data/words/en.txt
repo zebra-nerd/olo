@@ -4260,7 +4260,6 @@ Offer a code in the browser tab waiting for it
 Offered
 Offline (Everything Lost)
 Offset
-Older AirPlay
 Older Versions…
 Older ones go, and the space only they took is freed, once a day. Delete any yourself under Backups.
 Oldest first
@@ -12252,7 +12251,7 @@ Accent colour:
 The project’s accent colour wasn’t changed: {}
 The accent colour of “{}” wasn’t changed: {}
 {} on {}, {}
-{} only has an older AirPlay, which Olo can't send to.
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
 {} changed the accent colour of the project “{}” to {}
 {} removed the accent colour of the project “{}”
 Rich Text (RTF)

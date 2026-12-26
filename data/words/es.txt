@@ -12857,9 +12857,6 @@ Sin conexión (todo perdido)
 Offset
 Desplazamiento
 
-Older AirPlay
-AirPlay antiguo
-
 Older Versions…
 Versiones anteriores…
 
@@ -37114,8 +37111,8 @@ El color de acento de «{}» no se cambió: {}
 {} on {}, {}
 {} en {}, {}
 
-{} only has an older AirPlay, which Olo can't send to.
-{} solo tiene un AirPlay antiguo, al que Olo no puede enviar nada.
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
+{} tiene un AirPlay más antiguo: una pantalla mostrada en él va unos segundos por detrás, y otros en la red podrían ver lo que se le envía.
 
 {} changed the accent colour of the project “{}” to {}
 {} cambió el color de acento del proyecto «{}» a {}

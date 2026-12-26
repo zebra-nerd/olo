@@ -186,7 +186,7 @@ fn begin_pairing(link: &'static Link, r: Receiver) {
     let key = key_of(&r);
     link.shared.lock().unwrap().said = None;
     act(link, key.clone(), "Asking…", move || {
-        let p = Pairing::begin(at, &r.device_id, &r.name, WAIT).map_err(|e| olo_kit::tr!("{} didn't start pairing: {}.", r.name, e))?;
+        let p = Pairing::begin(at, r.older, &r.device_id, &r.name, WAIT).map_err(|e| olo_kit::tr!("{} didn't start pairing: {}.", r.name, e))?;
         *link.pairing.lock().unwrap() = Some(p);
         link.shared.lock().unwrap().asking = Some((key, r.name.clone()));
         Ok(None)
@@ -285,10 +285,10 @@ impl Row {
 }
 
 impl Row {
-    /// The receiver, if it's one to pair with: it's there, it isn't
-    /// paired with yet, and it has the pairing for it.
+    /// The receiver, if it's one to pair with: it's there, and it isn't
+    /// paired with yet.
     fn to_pair(&self) -> Option<&Receiver> {
-        self.found.as_ref().filter(|r| self.kept.is_none() && !r.older)
+        self.found.as_ref().filter(|_| self.kept.is_none())
     }
 }
 
@@ -379,7 +379,6 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                         (None, None, Some(_), true) if r.speaks == Speaks::Cast => olo_kit::words::tr("Added to menus").to_owned(),
                         (None, None, Some(_), false) if r.speaks == Speaks::Cast => olo_kit::words::tr("Not added").to_owned(),
                         (None, None, Some(_), true) => olo_kit::words::tr("Paired").to_owned(),
-                        (None, None, Some(r), false) if r.older => olo_kit::words::tr("Older AirPlay").to_owned(),
                         (None, None, Some(_), false) => olo_kit::words::tr("Not paired").to_owned(),
                     };
                     cell.text(g, text);
@@ -422,7 +421,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
 
     // What can be done with the one chosen.
     let picked = st.selected.as_ref().and_then(|k| rows.iter().find(|r| r.key == *k)).cloned();
-    let too_old = picked.as_ref().filter(|r| r.kept.is_none() && r.found.as_ref().is_some_and(|f| f.older)).map(|r| r.name.clone());
+    let older = picked.as_ref().filter(|r| r.found.as_ref().is_some_and(|f| f.older)).map(|r| r.name.clone());
     let mut row = div().flex().flex_row().items_center().gap(px(m::SPACING)).child(Button::new(if searching { "Searching…" } else { "Search" }).enabled(!searching).on_click(move |_, _| search(link)));
     if let Some(r) = picked {
         let busy = doing.contains_key(&r.key) || asking.is_some();
@@ -491,8 +490,8 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         }
     }
     ui.add(row);
-    if let Some(name) = too_old {
-        ui.note(olo_kit::tr!("{} only has an older AirPlay, which Olo can't send to.", name));
+    if let Some(name) = older {
+        ui.note(olo_kit::tr!("{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.", name));
     }
     // (In as many lines as it takes: what went wrong is a sentence.)
     match said {
@@ -507,8 +506,8 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
 mod tests {
     use super::*;
 
-    /// Pairing is offered with a receiver that's there, isn't paired with
-    /// and has the pairing for it.
+    /// Pairing is offered with a receiver that's there and isn't paired
+    /// with, whichever AirPlay it has.
     #[test]
     fn who_can_be_paired_with() {
         let tv = Receiver::of_a_test("Front Room", std::net::SocketAddr::from(([127, 0, 0, 1], 7000)));
@@ -516,6 +515,6 @@ mod tests {
         assert!(row(Some(tv.clone()), false).to_pair().is_some());
         assert!(row(Some(tv.clone()), true).to_pair().is_none());
         assert!(row(None, false).to_pair().is_none());
-        assert!(row(Some(Receiver { older: true, ..tv }), false).to_pair().is_none());
+        assert!(row(Some(Receiver { older: true, ..tv }), false).to_pair().is_some());
     }
 }

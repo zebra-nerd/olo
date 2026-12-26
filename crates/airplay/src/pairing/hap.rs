@@ -41,6 +41,9 @@ pub enum Error {
     /// It doesn't know us any more (it was reset, or we were removed
     /// from it): to be paired with again.
     Forgotten,
+    /// An older receiver asked for the code it shows, and the one kept
+    /// isn't it.
+    AnotherCode,
     /// An answer that isn't pairing's.
     Unexpected(&'static str),
     /// It answered the request with an HTTP error.
@@ -58,6 +61,7 @@ impl std::fmt::Display for Error {
             Error::Refused(n) => write!(f, "it refused (HomeKit's error {n})"),
             Error::Imposter => write!(f, "what answered isn't the receiver that was paired with"),
             Error::Forgotten => write!(f, "it doesn't know this computer any more: pair with it again"),
+            Error::AnotherCode => write!(f, "it shows another code now: pair with it again"),
             Error::Unexpected(what) => write!(f, "it answered with something that isn't pairing's ({what})"),
             Error::Status(code) => write!(f, "it answered with an error ({code})"),
         }
@@ -83,11 +87,11 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(s: &str) -> Option<Vec<u8>> {
     s.len().is_multiple_of(2).then(|| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()).flatten()
 }
 
@@ -134,7 +138,7 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
 }
 
 /// A name of our own for a receiver to know us by: a UUID's form.
-fn new_id() -> Vec<u8> {
+pub(crate) fn new_id() -> Vec<u8> {
     let mut b = random::<16>();
     (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);
     let h = hex(&b);
@@ -203,10 +207,10 @@ impl Setup {
     /// know this computer by: the pairing.
     pub fn finish(self, to: &mut dyn Post, code: &str, name: &str) -> Result<Paired, Error> {
         let mut secret = random::<32>();
-        let client = srp::Client::new(&secret, &self.salt, &self.their_public, code.trim());
+        let client = srp::Client::new(&srp::HOMEKIT, srp::NAME, &secret, &self.salt, &self.their_public, code.trim());
         secret.zeroize();
         let client = client.ok_or(Error::Unexpected("a key no receiver sends"))?;
-        let m3 = Tlv::default().with(tlv8::STATE, [3]).with(tlv8::PUBLIC_KEY, client.public.clone()).with(tlv8::PROOF, client.proof);
+        let m3 = Tlv::default().with(tlv8::STATE, [3]).with(tlv8::PUBLIC_KEY, client.public.clone()).with(tlv8::PROOF, client.proof.clone());
         let m4 = answer(&to.post("/pair-setup", &m3.write())?, 4)?;
         if !m4.get(tlv8::PROOF).is_some_and(|p| client.answered(p)) {
             // (It took our proof and can't prove it knew the code itself.)
@@ -235,7 +239,7 @@ impl Setup {
 /// The name a sender gives itself in pair-setup (Apple's own type).
 pub(super) const NAME: u8 = 0x11;
 
-pub(super) fn signed_by(key: &[u8; 32], what: &[u8], signature: Option<&[u8]>) -> bool {
+pub(crate) fn signed_by(key: &[u8; 32], what: &[u8], signature: Option<&[u8]>) -> bool {
     let (Ok(key), Some(Ok(signature))) = (VerifyingKey::from_bytes(key), signature.map(Signature::from_slice)) else { return false };
     key.verify_strict(what, &signature).is_ok()
 }

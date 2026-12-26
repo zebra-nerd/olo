@@ -253,6 +253,35 @@ impl Shared {
         self.now.lock().unwrap().state
     }
 
+    pub(crate) fn now(&self) -> Now {
+        self.now.lock().unwrap().clone()
+    }
+
+    /// Where it is, how long it is and how fast it goes, as a receiver
+    /// that's asked has said.
+    pub(crate) fn learnt(&self, position: f64, duration: f64, rate: f64) {
+        self.set(|now| {
+            (now.position, now.duration, now.rate, now.learnt) = (Some(position), Some(duration), rate, Instant::now());
+            now.state = if rate > 0.0 { State::Playing } else { State::Paused };
+        });
+    }
+
+    /// Asleep for `tick`: false once it's over or stopped, at once.
+    pub(crate) fn sleeps(&self, tick: Duration) -> bool {
+        let wake = Instant::now() + tick;
+        let mut now = self.now.lock().unwrap();
+        loop {
+            if self.stopping() || now.state.over() {
+                return false;
+            }
+            let left = wake.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            now = self.changed.wait_timeout(now, left).unwrap().0;
+        }
+    }
+
     /// Until it's over, stopped, or `started`: false if `wait` went by
     /// with none of them.
     pub(crate) fn begins(&self, wait: Duration) -> bool {
@@ -710,21 +739,7 @@ fn keep(shared: &Shared, control: &Mutex<Control>, options: &Options, older: boo
     let begun = Instant::now();
     let tick = if older { options.feedback.min(Duration::from_secs(1)) } else { options.feedback };
     let mut fed = Instant::now();
-    loop {
-        // Asleep for a tick, or until it's over or stopped.
-        let wake = Instant::now() + tick;
-        let mut now = shared.now.lock().unwrap();
-        loop {
-            if shared.stopping() || now.state.over() {
-                return;
-            }
-            let left = wake.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            now = shared.changed.wait_timeout(now, left).unwrap().0;
-        }
-        drop(now);
+    while shared.sleeps(tick) {
         let mut control = control.lock().unwrap();
         if shared.stopping() {
             return;
@@ -757,11 +772,7 @@ fn keep(shared: &Shared, control: &Mutex<Control>, options: &Options, older: boo
                     // (It says how long the film is only while it has one.)
                     Some(duration) => {
                         shared.started.store(true, Relaxed);
-                        let rate = get("rate").unwrap_or(1.0);
-                        shared.set(|now| {
-                            (now.position, now.duration, now.rate, now.learnt) = (get("position").or(Some(0.0)), Some(duration), rate, Instant::now());
-                            now.state = if rate > 0.0 { State::Playing } else { State::Paused };
-                        });
+                        shared.learnt(get("position").unwrap_or(0.0), duration, get("rate").unwrap_or(1.0));
                     }
                     None if shared.started.load(Relaxed) => return Err(Some((State::Ended, None))),
                     None => {}

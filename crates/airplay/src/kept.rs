@@ -17,7 +17,16 @@ use std::path::PathBuf;
 use olo_protocol::airplay::{CAST_NAME, Speaks};
 use serde::{Deserialize, Serialize};
 
-use crate::pairing::Credentials;
+use crate::{older, pairing::Credentials};
+
+/// What proves this computer to an AirPlay receiver it's paired with, by
+/// how they were paired.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Proof {
+    HomeKit(Credentials),
+    /// One from before AirPlay 2.
+    Older(older::Credentials),
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
@@ -25,7 +34,8 @@ pub struct Kept {
     pub device_id: String,
     /// Its name when it was paired with (it may have been renamed).
     pub name: String,
-    /// [`Credentials::to_line`]; nothing for a Chromecast. (Always
+    /// [`Credentials::to_line`], or [`older::Credentials::to_line`];
+    /// nothing for a Chromecast. (Always
     /// there: an Olo from before Chromecasts reads the whole file only if
     /// every receiver in it has one, and would forget them all.)
     pub credentials: String,
@@ -34,8 +44,9 @@ pub struct Kept {
 }
 
 impl Kept {
-    pub fn credentials(&self) -> Option<Credentials> {
-        Credentials::from_line(&self.credentials)
+    pub fn proof(&self) -> Option<Proof> {
+        let older = || older::Credentials::from_line(&self.credentials).map(Proof::Older);
+        Credentials::from_line(&self.credentials).map(Proof::HomeKit).or_else(older)
     }
 }
 

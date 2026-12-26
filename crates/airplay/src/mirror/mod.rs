@@ -237,7 +237,7 @@ impl Default for Options {
 /// -30 (the quietest) to 0 (the loudest), the slider's place spread
 /// evenly between them (the receiver puts its own curve on it); -144 is
 /// silence.
-fn decibels(level: f32) -> f32 {
+pub(crate) fn decibels(level: f32) -> f32 {
     if level.is_nan() || level <= 0.0 { -144.0 } else { -30.0 + 30.0 * level.min(1.0) }
 }
 

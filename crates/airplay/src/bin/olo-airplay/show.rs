@@ -46,8 +46,9 @@ use std::{
 
 use olo_airplay::{
     Speaks, cast,
+    kept::Proof,
     mirror::{Mirror, Options, Screen, Shows},
-    our_name,
+    older, our_name,
 };
 use olo_capture::{Capture, Source};
 use olo_protocol::airplay::{self, Playing};
@@ -268,7 +269,7 @@ fn shown(args: &[String]) -> Result<(), String> {
     let receiver = option(args, "--on").map(str::to_owned).or_else(|| (!words.is_empty()).then(|| words.join(" "))).ok_or(super::USAGE)?;
     let found = find(&receiver, args, false)?;
     let name = found.name.clone();
-    let credentials = super::credentials(found.speaks, &found.device_id, &name)?;
+    let proof = super::proof(found.speaks, &found.device_id, &name)?;
     if found.blind {
         return Err(format!("{name} has no screen: it plays sound only"));
     }
@@ -328,8 +329,15 @@ fn shown(args: &[String]) -> Result<(), String> {
         }) as Arc<dyn Fn() + Send + Sync>
     };
     let options = Options { name: our_name(), sound: with_sound, lead, ended: Some(ended), ready: Some(ready), trace: tracer, volume, ..Options::default() };
-    let mirror: Arc<dyn Shows> = match &credentials {
-        Some(credentials) => Arc::new(Mirror::begin(found.at, credentials, found.features, &found.version, &options).map_err(|e| e.to_string())?),
+    let mirror: Arc<dyn Shows> = match &proof {
+        Some(Proof::Older(credentials)) => {
+            let live = older::live::Live::begin(found.at, credentials, &options).map_err(|e| e.to_string())?;
+            if let Some(why) = live.silent() {
+                eprintln!("olo-airplay: showing without sound: {why}");
+            }
+            Arc::new(live)
+        }
+        Some(Proof::HomeKit(credentials)) => Arc::new(Mirror::begin(found.at, credentials, found.features, &found.version, &options).map_err(|e| e.to_string())?),
         None => Arc::new(cast::mirror::Mirror::begin(found.at, &options).map_err(|e| e.to_string())?),
     };
     let (screen, lead_ms, sounds) = (mirror.screen(), mirror.lead().as_millis() as u64, mirror.sounds().is_some());

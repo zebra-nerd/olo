@@ -12997,9 +12997,6 @@ Offline (Everything Lost)
 Offset
 Смещение
 
-Older AirPlay
-Старый AirPlay
-
 Older Versions…
 Ранние версии…
 
@@ -37816,8 +37813,8 @@ The accent colour of “{}” wasn’t changed: {}
 {} on {}, {}
 {} на {}, {}
 
-{} only has an older AirPlay, which Olo can't send to.
-{} поддерживает только старый AirPlay, на который Olo не может ничего отправить.
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
+{} поддерживает только старую версию AirPlay: экран показывается на нём с задержкой в несколько секунд, а другие в сети могут увидеть то, что ему отправляется.
 
 {} changed the accent colour of the project “{}” to {}
 {}: акцентный цвет проекта «{}» изменён на {}

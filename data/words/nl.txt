@@ -12857,9 +12857,6 @@ Offline (volledig pakketverlies)
 Offset
 Verschuiving
 
-Older AirPlay
-Oudere AirPlay
-
 Older Versions…
 Oudere versies…
 
@@ -37109,8 +37106,8 @@ De accentkleur van ‘{}’ is niet gewijzigd: {}
 {} on {}, {}
 {} op {}, {}
 
-{} only has an older AirPlay, which Olo can't send to.
-{} heeft alleen een oudere AirPlay, waar Olo niets naartoe kan sturen.
+{} has an older AirPlay: a screen shown on it is a few seconds behind, and others on the network could see what's sent to it.
+{} heeft een ouder AirPlay: een scherm dat erop wordt getoond loopt een paar seconden achter, en anderen op het netwerk zouden kunnen zien wat ernaartoe wordt gestuurd.
 
 {} changed the accent colour of the project “{}” to {}
 {} heeft de accentkleur van project ‘{}’ gewijzigd in {}

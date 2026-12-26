@@ -65,7 +65,7 @@ pub struct Receiver {
     pub asks_to_pair: bool,
     /// Has only the AirPlay from before AirPlay 2, which pairs another
     /// way (an Apple TV of the third generation, an app that says it is
-    /// one). It never answers the pairing here, so it's not to be asked.
+    /// one), and is played on another way too ([`crate::older`]).
     pub older: bool,
 }
 
@@ -150,6 +150,7 @@ impl Receiver {
             shows_screens: shows,
             plays_sound: can.is_none_or(|c| c & CAST_SOUNDS != 0),
             asks_to_pair: false,
+            older: false,
         }
     }
 

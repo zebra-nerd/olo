@@ -94,26 +94,37 @@ fn paired_checked_listed_and_forgotten() {
     assert!(!run(&state, &["pair"]).0);
 }
 
-/// A receiver from before AirPlay 2, by the features one announces, is
-/// listed as that, and `pair` says so without asking it: it never
-/// answers.
+/// A receiver with only the AirPlay from before AirPlay 2: listed as one,
+/// paired with by the code it shows, a film played on it and stopped.
 #[test]
-fn an_older_airplay_is_listed_as_one_and_not_asked_to_pair() {
+fn an_older_airplay_is_listed_as_one_paired_with_and_played_on() {
+    use olo_airplay::older::fake as old;
     let dir = own_dir();
     let state = dir.path().to_owned();
-    let old = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let receivers = format!("Front Room=127.0.0.1:9 0x4A7FDFD5,0x3C177FDE;Projector={} 0x5A7FFFF7, 0xE", old.local_addr().unwrap());
+    let tv = Arc::new(Mutex::new(old::Tv::new("0451")));
+    let at = old::serve(tv.clone());
+    let receivers = format!("Front Room=127.0.0.1:9 0x4A7FDFD5,0x3C177FDE;Projector={at} 0x5A7FFFF7, 0xE");
 
     let (ok, said) = run_among(&state, &receivers, &["list"]);
-    let ends = said.lines().map(|l| l.rsplit("; ").next().unwrap()).collect::<Vec<_>>();
-    assert!(ok && ends == ["pairs first", "an older AirPlay, which Olo can't send to"], "{said}");
+    let ends = said.lines().map(|l| l.split("; ").skip(1).collect::<Vec<_>>().join("; ")).collect::<Vec<_>>();
+    assert!(ok && ends[0].ends_with("pairs first") && !ends[0].contains("older") && ends[1].ends_with("an older AirPlay; pairs first"), "{said}");
     let listed: serde_json::Value = serde_json::from_str(&run_among(&state, &receivers, &["list", "--json"]).1).unwrap();
     assert_eq!((&listed[0]["older"], &listed[1]["older"]), (&false.into(), &true.into()));
 
     let (ok, said) = run_among(&state, &receivers, &["pair", "Projector", "--code", "1234"]);
-    assert!(!ok && said.contains("Projector only has an older AirPlay"), "{said}");
-    old.set_nonblocking(true).unwrap();
-    assert_eq!(old.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "it was asked");
+    assert!(!ok && said.contains("that isn't the code it shows"), "{said}");
+    let (ok, said) = run_among(&state, &receivers, &["pair", "Projector", "--code", "0451"]);
+    assert!(ok && said.starts_with("Paired with Projector.\n") && said.contains("few seconds behind"), "{said}");
+    assert_eq!(tv.lock().unwrap().paired.len(), 1);
+    assert_eq!(run_among(&state, &receivers, &["check", "Projector"]), (true, "Projector knows this computer.\n".into()));
+
+    let film = state.join("film.mp4");
+    std::fs::write(&film, b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2avc1mp41 and the film").unwrap();
+    (tv.lock().unwrap().film, tv.lock().unwrap().speed) = (90.0, 60.0);
+    let (ok, said) = run_among(&state, &receivers, &["play", "Projector", film.to_str().unwrap()]);
+    // (A film a minute long a second: where it is when first asked, any.)
+    assert!(ok && said.contains("Playing on Projector") && said.contains("(it is 1:30 long).\nIt played to its end.\n"), "{said}");
+    assert_eq!(tv.lock().unwrap().fetched.len(), 1);
 }
 
 /// A film played from the command line: paired with, asked, fetched by
