@@ -59,6 +59,7 @@ ctr = { version = "0.10", optional = true }
 # What a test's Chromecast was sent, decoded again.
 opus-decoder = "0.1"
 openh264 = "0.9"
+tempfile = "3"
 
 [[example]]
 name = "fake-receiver"

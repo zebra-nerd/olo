@@ -1624,6 +1624,21 @@ address looks for a file with the `%` in its name. A test that puts a
 bus in `TMPDIR` needs a folder whose path has only letters, digits and
 `-_/.*\` (2026-12-22).
 
+### zbus stops reading a connection when one stream is 64 messages behind
+
+Each `MessageStream`, signal iterator and the object server has a queue
+of 64 messages. When one is full, the reader waits for it, and nothing
+else on that connection is read, replies included. A test that
+subscribed to `NameOwnerChanged` and then called a method on the same
+connection hung once 200 programs had come and gone. Subscribe on a
+connection of its own, for as long as the signals are read.
+An interface with `spawn = false` has the same trap: a method that
+awaits a reply from the bus hangs the program when 64 calls are queued
+behind it. Without `spawn = false`, zbus looks for a call's object while
+an earlier call that would export it may not have started: 357 of 500
+calls sent right behind such a call got `UnknownObject` (zbus 5.19,
+2026-12-26; `apps/portal/src/inhibit.rs`).
+
 ### Two builds compared need the same data, and a timing its own program
 
 A build kept somewhere else (`cp --reflink` into `/var/tmp`, for a
@@ -8724,6 +8739,10 @@ above is of the days before). What met:
   to correct isn't found (or a new one is added beside the old). Match
   keys against `en.txt` itself (`cat -A` shows `M-BM-` for one), and have
   the script refuse when a key it was given isn't there.
+- **`words gather --help` starts a gather** (2026-12-25): the tool reads no
+  `--help` after a command. It ran the lints, builds included, and wrote
+  to `/var/tmp/olo-words`. What each command does is at the top of
+  `tools/dev/words`.
 - **`words gather --write` keeps a word a lint saw in a draft** (2026-12-08):
   of the account move's 161, 68 were in no commit's code, only in a build
   the lints ran before its words were changed. Before translating what
@@ -10541,3 +10560,51 @@ tmpfs the same program lists it. Code that holds a folder and lists it
 later opens `.` in it again for that (`home_files::read_names`). A test
 that makes a file from inside a hook does it before the listing's folder
 is opened, or it looks as if the code passed the file over.
+
+## `timeout` in front of `sudo` ends nothing (2026-12-26)
+
+`timeout 5 sudo -n systemctl …` run by an ordinary user can't end the
+command: sudo and what it starts are root's, and the signal is refused
+(`EPERM`). The limit goes inside, `sudo -n timeout 5 systemctl …`, where
+root's own `timeout` sends it, and its status 124 comes out through sudo.
+A program that may ignore `SIGTERM` needs `-k`, and then ends with 137.
+
+## A test desktop's app_server isn't the one that owns its socket (2026-12-26)
+
+With `tsession start --session`, `olo-session` makes the desktop's sockets
+and app_server only answers on them. `SO_PEERCRED` on a connection to
+`OLO_SOCKET` therefore names `olo-session`, and so does `pid` in the
+desktop's `env.json`. To crash app_server in a test, take the child of that
+pid named `olo-app-server` and signal it through a pidfd
+(`apps/rescue/tests/keyboard_capture.py`). An app on the kit starts again by
+itself when app_server goes. A fault in what `olo-wlproxy` keeps for a
+program shows only in a Wayland client that isn't on the kit.
+
+## A stopped process may still take the next signal (2026-12-26)
+
+`kill -STOP` returns before the threads of the process have stopped, and on
+a busy host one that still runs takes the `SIGTERM` that comes next. A test
+that holds a process waits until every `/proc/PID/task/*/stat` says `T`
+(`hold` in `apps/rescue/tests/keyboard_capture.py`).
+
+## Test Olo Rescue's End in a PID namespace (2026-12-26)
+
+Rescue lists every process of the account, other agents' too, and End ends
+one. Run the desktop with `unshare --user --map-current-user --pid --fork
+--mount-proc --kill-child`, where only its own processes are listed.
+With `--map-root-user` tsession looks for its busd in root's home, and
+doesn't start. `unshare` goes on after a `SIGTERM`, so a limit on it is
+`timeout -s KILL`.
+
+## A click can come before what it is for is on the screen (2026-12-26)
+
+An app's tree (`{"tree":true}`) lists a surface's controls once they are
+laid out, before the surface's first frame. On a busy host a script that
+clicks then clicks what is behind it: up to a third of the clicks on a new
+Olo Rescue's button were lost. A window has `settling` in `list_windows`.
+A layer such as Rescue has nothing there, so wait until its tree says
+`active`: app_server gives it the keyboard only once it is drawn. A popup
+menu is `active` before it is drawn. Move the pointer over its item until
+the item is `selected`, then click. Leave the pointer somewhere else before
+a window opens. A push button that comes up under a pointer at rest takes
+no click for half a second (`InteractiveElement::guards_clicks`).

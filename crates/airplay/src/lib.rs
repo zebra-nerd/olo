@@ -37,8 +37,10 @@ pub const SERVICE: &str = "_airplay._tcp";
 
 /// A test's own receivers, in place of the network's:
 /// "Front Room=127.0.0.1:7000;Den=cast:127.0.0.1:8009" (`cast:`, a
-/// Chromecast). With it set the network is never asked (a window looked
-/// at headless finds a receiver of the test's own, and nobody else's).
+/// Chromecast). The features an AirPlay one announces can follow its
+/// address, after a space ("Den=127.0.0.1:7001 0x5A7FFFF7,0xE"). With it
+/// set the network is never asked (a window looked at headless finds a
+/// receiver of the test's own, and nobody else's).
 pub const RECEIVERS_ENV: &str = "OLO_AIRPLAY_RECEIVERS";
 
 /// The receivers that answer within `wait` on the networks this
@@ -67,14 +69,19 @@ pub fn receivers(wait: std::time::Duration) -> std::io::Result<Vec<Receiver>> {
 
 fn of_a_test(given: &str) -> Vec<Receiver> {
     use std::net::ToSocketAddrs as _;
-    given
-        .split(';')
-        .filter_map(|one| one.split_once('='))
-        .filter_map(|(name, at)| {
-            let of: fn(&str, std::net::SocketAddr) -> Receiver = if at.trim().starts_with("cast:") { Receiver::of_a_test_cast } else { Receiver::of_a_test };
-            Some(of(name.trim(), at.trim().trim_start_matches("cast:").to_socket_addrs().ok()?.next()?))
-        })
-        .collect()
+    let one = |(name, said): (&str, &str)| {
+        let said = said.trim();
+        let (at, features) = said.split_once(char::is_whitespace).map_or((said, None), |(at, features)| (at, Some(features)));
+        if let Some(at) = at.strip_prefix("cast:") {
+            return Some(Receiver::of_a_test_cast(name.trim(), at.to_socket_addrs().ok()?.next()?));
+        }
+        let r = Receiver::of_a_test(name.trim(), at.to_socket_addrs().ok()?.next()?);
+        let Some(features) = features else { return Some(r) };
+        // (Read as a real one's announcement is.)
+        let txt = [("model", r.model), ("deviceid", r.device_id), ("srcvers", r.version), ("features", features.into()), ("flags", format!("{:#x}", r.flags))];
+        Some(Receiver::of(&Service { name: r.name, host: r.host, port: r.port, addrs: r.addrs, txt: txt.map(|(k, v)| (k.to_owned(), v)).into() }))
+    };
+    given.split(';').filter_map(|r| r.split_once('=')).filter_map(one).collect()
 }
 
 /// What a receiver lists this computer as.

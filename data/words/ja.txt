@@ -3109,6 +3109,9 @@ Can’t Reach Screens on This Computer
 Can’t Reach {}
 {} に接続できません
 
+Can’t be changed
+変更できません
+
 Can’t come back as it was: {} and {} more.
 {}とほか{}件を元に戻せませんでした。
 
@@ -7861,6 +7864,18 @@ Kept for {} until they run again
 Key Type
 鍵の種類
 
+Keyboard Capture
+キーボードのキャプチャ
+
+Keyboard captured
+キーボードをキャプチャ中
+
+Keyboard released
+キーボードを解放しました
+
+Keys that type are kept for typing. Add {}, {} or {}.
+文字を入力するキーは入力専用です。{}、{}、{}のいずれかを加えてください。
+
 Leftovers
 残りファイル
 
@@ -8626,6 +8641,12 @@ Its harness says it is in this one
 Launch options to remove · {}
 削除する起動オプション · {}
 
+Let an app capture the keyboard?
+アプリにキーボードのキャプチャを許可しますか？
+
+Let “{}” capture the keyboard?
+「{}」にキーボードのキャプチャを許可しますか？
+
 Looking… ({})
 検索中… ({})
 
@@ -8716,6 +8737,9 @@ Not shown. Only release signing uses it.
 Olo Doctor sets up this key
 このキーは Olo Doctor で設定します
 
+Olo Rescue
+Olo Rescue
+
 Olo can’t verify the fan record
 Olo はファンの記録を確認できません
 
@@ -8785,6 +8809,9 @@ Recorded Conversation · {}
 Recording {}
 録画中 {}
 
+Release keyboard capture
+キーボードのキャプチャを解除
+
 Remove Items
 項目を削除
 
@@ -8829,6 +8856,9 @@ Resolved
 
 Resolved by {} · {}
 {}が解決 · {}
+
+Return edits these keys. They take the keyboard back from an app that captured it.
+Return キーで編集します。アプリがキャプチャしたキーボードを取り戻すキーです。
 
 Reveal
 表示
@@ -8965,6 +8995,12 @@ The workspace pager appears when Deskbar is in a corner.
 There isn’t enough USB bandwidth for {}.
 {}に必要なUSB帯域幅が足りません。
 
+These keys can’t be changed. They open Olo Rescue whatever your settings are.
+このキーは変更できません。設定にかかわらず Olo Rescue を開きます。
+
+These still work, so you can always get the keyboard back:
+次のキーは引き続き使えるので、いつでもキーボードを取り戻せます：
+
 Timer
 タイマー
 
@@ -8973,6 +9009,12 @@ Timer:
 
 To comment on a pin, choose Comment… from the pin’s menu.
 ピンにコメントするには、ピンのメニューから「コメント…」を選びます。
+
+Type the keys. Esc cancels.
+キーを押してください。Escでキャンセルします。
+
+Until you come back to this window
+このウィンドウに戻るまで
 
 Update Olo on this computer to see this item’s other fields here.
 この項目のほかのフィールドをここに表示するには、このコンピューターの Olo をアップデートしてください。
@@ -8994,6 +9036,12 @@ pacmanのパッケージキャッシュを消去しますか？
 
 Websites
 Web サイト
+
+While its window is in front, the keys you press go to it, so Olo’s shortcuts won’t switch apps or lock the screen. This lasts until you quit the app.
+このアプリのウィンドウが前面にある間、押したキーはすべてそこに送られます。Olo のショートカットでアプリを切り替えたり画面をロックしたりできません。アプリを終了するまで続きます。
+
+While “{}” is in front, the keys you press go to it, so Olo’s shortcuts won’t switch apps or lock the screen. This lasts until you quit the app.
+「{}」が前面にある間、押したキーはすべてそこに送られます。Olo のショートカットでアプリを切り替えたり画面をロックしたりできません。アプリを終了するまで続きます。
 
 Write a comment
 コメントを書く
@@ -9883,6 +9931,24 @@ other: {n}件の配列
 {n} layouts. Search finds rare ones too.
 other: {n}件の配列。検索ではまれな配列も見つかります。
 
+{} is kept for Olo Rescue. Choose other keys.
+{}は Olo Rescue 専用です。別のキーを選んでください。
+
+{} is kept for quitting Olo in an emergency. Choose other keys.
+{}は緊急時に Olo を終了するためのキーです。別のキーを選んでください。
+
+{} is kept for switching to a text console. Choose other keys.
+{}はテキストコンソールへの切り替え専用です。別のキーを選んでください。
+
+{} is kept for “Release keyboard capture”. Choose other keys.
+{}は「キーボードのキャプチャを解除」専用です。別のキーを選んでください。
+
+{} releases it
+{}で解除
+
+{}, can’t be changed
+{}、変更できません
+
 {}: keyboards there use {} too.
 {}のキーボードでも{}を使います。
 
@@ -9912,6 +9978,9 @@ Olo は英語 (US)に設定されています。
 
 Keep English (US)
 英語 (US)のままにする
+
+“Release keyboard capture” always needs keys. It still has {}.
+「キーボードのキャプチャを解除」には必ずキーが必要です。{}のままです。
 
 “{}” uses these keys on this layout.
 この配列では「{}」がこのキーを使います。
@@ -12717,6 +12786,9 @@ Offline (Everything Lost)
 
 Offset
 オフセット
+
+Older AirPlay
+旧版のAirPlay
 
 Older Versions…
 以前のバージョン…
@@ -23572,6 +23644,9 @@ the built-in display
 the command didn’t end in {} s
 コマンドが {} 秒以内に終わりませんでした
 
+the command on the host was cut off before it finished
+ホスト上のコマンドが完了する前に途切れました
+
 the connection ended
 接続が終了しました
 
@@ -23640,6 +23715,9 @@ the host’s copy isn’t what was sent (its size or its SHA-256 differs)
 
 the host’s key couldn’t be read: {}
 ホストの鍵を読めませんでした: {}
+
+the host’s {} didn’t answer in {} s
+ホストの {} が {} 秒以内に応答しませんでした
 
 the key in the keyring is damaged
 キーリングの鍵が破損しています
@@ -28708,6 +28786,9 @@ Welcome
 There's no session to start
 開始できるセッションがありません
 
+The session couldn’t start
+セッションを開始できませんでした
+
 The login service isn't answering ({})
 ログインサービスが応答しません（{}）
 
@@ -28722,6 +28803,9 @@ Connected from {} over {}
 
 Can’t check passwords ({})
 パスワードを確認できません（{}）
+
+Can’t unlock
+ロックを解除できません
 
 Swipe your finger or enter your password
 指をスライドするか、パスワードを入力してください
@@ -36672,6 +36756,9 @@ The accent colour of “{}” wasn’t changed: {}
 
 {} on {}, {}
 {}（{}）、{}
+
+{} only has an older AirPlay, which Olo can't send to.
+{}は旧版のAirPlayにしか対応していないため、Oloから送信できません。
 
 {} changed the accent colour of the project “{}” to {}
 {} がプロジェクト「{}」のアクセントカラーを {} に変更しました

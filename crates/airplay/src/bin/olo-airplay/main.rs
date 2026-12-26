@@ -223,6 +223,7 @@ fn takes(r: &Receiver) -> String {
     let pairing = match (kept::of(r.speaks, &r.device_id, &r.name).is_some(), r.asks_to_pair) {
         (true, _) if r.speaks == Speaks::Cast => "; added",
         (true, _) => "; paired",
+        (false, _) if r.older => "; an older AirPlay, which Olo can't send to",
         (false, true) => "; pairs first",
         (false, false) => "",
     };
@@ -241,6 +242,8 @@ struct Found {
     /// for one given by --at: it says in its answers).
     features: u64,
     version: String,
+    /// It can't be paired with (`Receiver::older`).
+    older: bool,
 }
 
 /// The receiver a command is for: where it is, its id and its name. By
@@ -256,7 +259,7 @@ fn find(name: &str, args: &[String], pairing: bool) -> Result<Found, String> {
         }
         let addr = addrs.and_then(|mut a| a.next()).ok_or_else(|| format!("{at} isn't an address (HOST:PORT, or cast:HOST)"))?;
         let id = kept::all().into_iter().find(|k| k.speaks == speaks && k.name.eq_ignore_ascii_case(name)).map(|k| k.device_id).unwrap_or_default();
-        return Ok(Found { at: addr, device_id: id, name: name.to_owned(), speaks, blind: false, features: 0, version: String::new() });
+        return Ok(Found { at: addr, device_id: id, name: name.to_owned(), speaks, blind: false, features: 0, version: String::new(), older: false });
     }
     let (r, by) = answered(name)?;
     let kind = if r.speaks == Speaks::Cast { "a Chromecast" } else { "an AirPlay receiver" };
@@ -354,13 +357,16 @@ fn said(e: Error) -> String {
 
 fn pair(args: &[String]) -> Result<(), String> {
     let name = name_in(args).ok_or(USAGE)?;
-    let Found { at, device_id, name, speaks, .. } = find(&name, args, true)?;
+    let Found { at, device_id, name, speaks, older, .. } = find(&name, args, true)?;
     if speaks == Speaks::Cast {
         // (That it's there, and speaks Cast: nothing else is to be proved.)
         cast::check(at, WAIT).map_err(|e| e.to_string())?;
         kept::keep(kept::Kept { device_id, name: name.clone(), credentials: String::new(), speaks }).map_err(|e| format!("it couldn't be written down: {e}"))?;
         println!("Added {name}. (A Chromecast asks for no code: whoever is on its network may use it.)");
         return Ok(());
+    }
+    if older {
+        return Err(format!("{name} only has an older AirPlay, which Olo can't send to"));
     }
     let pairing = Pairing::begin(at, &device_id, &name, WAIT).map_err(said)?;
     let code = match option(args, "--code") {

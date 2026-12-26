@@ -67,14 +67,12 @@ fn exchanges(dir: &Path) -> bool {
 /// waits for the word to answer.
 type Hold = Option<(Sender<()>, Receiver<()>)>;
 
-/// Passwords as op meets it. It answers each reference from `secrets`,
-/// else with the reference in brackets (an error for the fields of
-/// `op://dev/files`, which has attachments alone), any document with `DOCUMENT`,
-/// and the lists and gets of one account, three vaults, one item, one
-/// document and a template, and keeps the references and documents it
-/// was asked for. Its socket listens
-/// before op starts, so op never starts a Passwords of its own. When it
-/// is dropped, its thread ends.
+/// The stand-in records requests for references, documents and items. It returns
+/// values from `secrets` or the reference in brackets, and `DOCUMENT` for
+/// any document. Only attachments exist on `op://dev/files`. It also
+/// answers list and get requests and returns an SSH item after a change.
+/// Its socket listens before op starts so op never launches Passwords.
+/// Dropping the stand-in ends its thread.
 struct Passwords {
     socket: PathBuf,
     asked: Arc<Mutex<Vec<String>>>,
@@ -120,8 +118,24 @@ impl Passwords {
                         log.lock().unwrap().push(format!("document {item}"));
                         Response::Cli { json: serde_json::json!({ "content": base64::engine::general_purpose::STANDARD.encode(DOCUMENT) }) }
                     }
-                    Ok(Request::Cli { ref query }) if listed(query).is_some() => Response::Cli { json: listed(query).unwrap() },
-                    _ => Response::Error { message: "the stand-in answers references, documents, lists and gets only".into() },
+                    Ok(Request::Cli { query: CliQuery::Delete { archive, .. } }) => {
+                        log.lock().unwrap().push(if archive { "archive" } else { "delete" }.into());
+                        Response::Cli { json: serde_json::Value::Null }
+                    }
+                    Ok(Request::Cli { ref query }) => {
+                        let action = match query {
+                            CliQuery::Create { dry_run: true, .. } | CliQuery::Edit { dry_run: true, .. } => "preview",
+                            CliQuery::Create { .. } | CliQuery::Edit { .. } => "save",
+                            CliQuery::Item { include_archive: true, .. } => "include archive",
+                            _ => "query",
+                        };
+                        log.lock().unwrap().push(action.into());
+                        match listed(query) {
+                            Some(json) => Response::Cli { json },
+                            None => Response::Error { message: "unexpected request to the stand-in".into() },
+                        }
+                    }
+                    _ => Response::Error { message: "unexpected request to the stand-in".into() },
                 };
                 if let Some((asked, go)) = hold.lock().unwrap().take() {
                     let _ = asked.send(());
@@ -164,23 +178,51 @@ impl Drop for Passwords {
     }
 }
 
-/// The stand-in's answer to a list or a get, as Passwords gives it.
+const PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nfixture key data\n-----END PRIVATE KEY-----\n";
+
+/// Passwords includes the public details and a second encoding of the private key.
+fn ssh_item() -> serde_json::Value {
+    serde_json::json!({
+        "id": "k1", "title": "deploy", "vault": { "id": "v1", "name": "dev" }, "category": "SSH_KEY",
+        "fields": [
+            { "id": "public_key", "label": "public key", "type": "STRING", "value": "ssh-ed25519 public" },
+            { "id": "fingerprint", "label": "fingerprint", "type": "STRING", "value": "SHA256:example" },
+            { "id": "private_key", "label": "private key", "type": "SSHKEY", "value": PRIVATE_KEY, "ssh_formats": { "openssh": { "value": "openssh key data" } } },
+            { "id": "key_type", "label": "key type", "type": "STRING", "value": "Ed25519" },
+        ],
+    })
+}
+
+/// The stand-in's answers to item and list commands.
 fn listed(query: &CliQuery) -> Option<serde_json::Value> {
     let vault = serde_json::json!({ "id": "v1", "name": "dev", "content_version": 3 });
     let stamp = "2026-12-01T10:00:00Z";
     let item = serde_json::json!({
         "id": "i1", "title": "db", "vault": vault, "category": "LOGIN", "version": 2, "created_at": stamp, "updated_at": stamp,
         "fields": [
-            { "id": "username", "label": "username", "type": "STRING", "value": "dana" },
-            { "id": "password", "label": "password", "type": "CONCEALED", "value": "s3cret" },
+            { "id": "username", "label": "username", "type": "STRING", "purpose": "USERNAME", "value": "dana" },
+            { "id": "password", "label": "password", "type": "STRING", "purpose": "PASSWORD", "value": "s3cret" },
+            { "id": "token", "label": "token", "type": "CONCEALED", "value": "api-token" },
             { "id": "otp", "label": "one-time password", "type": "OTP", "value": "otpauth://totp/db", "totp": "123456" },
+            { "id": "card", "label": "number", "type": "CREDIT_CARD_NUMBER", "value": "1234" },
+            { "id": "legacy", "label": "legacy", "type": "UNKNOWN", "value": "imported" },
+            { "id": "new", "label": "new", "type": "FUTURE_TYPE", "value": "new secret", "section": { "id": "extra", "label": "Extra" } },
+            { "id": "notesPlain", "label": "notesPlain", "type": "STRING", "purpose": "NOTES", "value": "memo" },
         ],
-        "sections": [], "urls": [{ "label": "website", "href": "https://db.example", "primary": true }],
+        "sections": [{ "id": "extra", "label": "Extra" }], "urls": [{ "label": "website", "href": "https://db.example", "primary": true }],
     });
     Some(match query {
         CliQuery::Accounts => serde_json::json!([{ "url": "my.example", "email": "dana@example.com", "user_uuid": "U1", "account_uuid": "A1" }]),
         CliQuery::Vaults => serde_json::json!([vault, { "id": "vault-two", "name": "Private Docs" }, { "id": "v3", "name": "" }]),
         CliQuery::Items { .. } => serde_json::json!([item]),
+        CliQuery::Create { change, dry_run, .. } if change.category.as_deref() == Some("SSH Key") => {
+            let mut key = ssh_item();
+            if *dry_run {
+                key["id"] = serde_json::Value::Null;
+            }
+            key
+        }
+        CliQuery::Item { item, .. } | CliQuery::Edit { item, .. } | CliQuery::Move { item, .. } | CliQuery::Unarchive { item, .. } if item == "deploy" => ssh_item(),
         CliQuery::Item { .. } => item,
         CliQuery::Documents { .. } => serde_json::json!([{ "id": "d1", "title": "notes", "vault": vault, "updated_at": stamp }]),
         CliQuery::Template { .. } => serde_json::json!({ "title": "", "category": "LOGIN", "fields": [] }),
@@ -352,6 +394,163 @@ fn stderr(output: &Output) -> String {
 
 fn mode(path: &Path) -> u32 {
     std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn stdout(passwords: &Passwords, dir: &Path, args: &[&str]) -> String {
+    let output = op(passwords, dir, &[], args, "");
+    assert!(output.status.success() && output.stderr.is_empty(), "{args:?}: {}", stderr(&output));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn item_output_hides_ssh_private_keys() {
+    let dir = scratch();
+    let reference = "op://dev/deploy/private key";
+    let passwords = Passwords::start(dir.path(), &[(reference, PRIVATE_KEY)]);
+    let run = |args: &[&str]| stdout(&passwords, dir.path(), args);
+    let hint = "[use 'op item get k1 --reveal' to reveal]";
+    for args in [
+        &["item", "edit", "deploy", "--ssh-generate-key=ed25519"][..],
+        &["item", "create", "--category=SSH Key", "--title=deploy", "--ssh-generate-key=ed25519"],
+        &["item", "move", "deploy", "--destination-vault=dev"],
+        &["item", "unarchive", "deploy"],
+        &["item", "get", "deploy"],
+    ] {
+        let text = run(args);
+        assert!(!text.contains("PRIVATE KEY") && !text.contains("key data"), "{args:?} printed private key material");
+        for visible in [hint, "ssh-ed25519 public", "SHA256:example", "Ed25519"] {
+            assert!(text.contains(visible), "{args:?} omitted {visible}");
+        }
+    }
+    assert_eq!(run(&["item", "get", "deploy", "--fields=type=SSHKEY,public_key"]), format!("{hint},ssh-ed25519 public\n"));
+    assert_eq!(run(&["item", "get", "deploy", "--fields=private_key", "--reveal"]), format!("{PRIVATE_KEY}\n"));
+    assert!(run(&["item", "get", "deploy", "--reveal"]).contains(PRIVATE_KEY));
+    assert_eq!(run(&["read", "-n", reference]), PRIVATE_KEY);
+    let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&run(args)).unwrap();
+    assert_eq!(json(&["item", "get", "deploy", "--format=json"]), ssh_item());
+    assert_eq!(json(&["item", "get", "deploy", "--format=json", "--fields=private_key"]), ssh_item()["fields"][2]);
+}
+
+#[test]
+fn item_output_hides_text_passwords_and_unknown_field_types() {
+    let dir = scratch();
+    let passwords = Passwords::start(dir.path(), &[]);
+    let run = |args: &[&str]| stdout(&passwords, dir.path(), args);
+    let fields = "--fields=username,password,token,otp,card,legacy,new,notesPlain";
+    let hint = "[use 'op item get i1 --reveal' to reveal]";
+    assert_eq!(run(&["item", "get", "db", fields]), format!("dana,{},memo\n", [hint; 6].join(",")));
+    let text = run(&["item", "get", "db"]);
+    assert_eq!(text.matches(hint).count(), 6);
+    assert!(!text.contains("s3cret") && !text.contains("new secret"));
+    assert_eq!(run(&["item", "get", "db", fields, "--reveal"]), "dana,s3cret,api-token,otpauth://totp/db,1234,imported,new secret,memo\n");
+    assert_eq!(run(&["item", "get", "db", "--otp"]), "123456\n");
+}
+
+#[test]
+fn only_the_last_switch_can_reveal_a_field_or_print_a_code() {
+    let dir = scratch();
+    let passwords = Passwords::start(dir.path(), &[]);
+    let run = |args: &[&str]| stdout(&passwords, dir.path(), args);
+    // Leave the relative dates in the heading out of the comparison.
+    let fields_of = |args: &[&str]| run(args).split_once("Fields:\n").unwrap().1.to_owned();
+    for key in ["db", "deploy"] {
+        let hidden = fields_of(&["item", "get", key]);
+        assert_eq!(fields_of(&["item", "get", key, "--reveal=false"]), hidden);
+        assert_eq!(fields_of(&["item", "get", key, "--reveal", "--reveal=false"]), hidden);
+        assert_eq!(fields_of(&["item", "get", key, "--otp=true", "--otp=false"]), hidden);
+    }
+    for (key, fields) in [("db", "--fields=password,token"), ("deploy", "--fields=private_key")] {
+        assert_eq!(run(&["item", "get", key, fields, "--reveal=true", "--reveal=false"]), run(&["item", "get", key, fields]));
+        assert_eq!(run(&["item", "get", key, fields, "--reveal=false", "--reveal=true"]), run(&["item", "get", key, fields, "--reveal"]));
+    }
+    assert_eq!(run(&["item", "get", "db", "--otp=false", "--otp"]), "123456\n");
+}
+
+#[test]
+fn previews_do_not_point_at_a_saved_item() {
+    let dir = scratch();
+    let passwords = Passwords::start(dir.path(), &[]);
+    let run = |args: &[&str]| stdout(&passwords, dir.path(), args);
+    for args in [&["item", "create", "--category=SSH Key"][..], &["item", "edit", "deploy"]] {
+        let preview = run(&[args, &["--dry-run", "--reveal=false"]].concat());
+        assert!(preview.contains("[concealed]") && !preview.contains("item get") && !preview.contains("key data"));
+        assert!(run(&[args, &["--dry-run=true", "--reveal"]].concat()).contains(PRIVATE_KEY));
+        assert!(run(&[args, &["--dry-run", "--dry-run=false"]].concat()).contains("op item get k1 --reveal"));
+        assert_eq!(passwords.asked(), ["preview", "preview", "save"]);
+    }
+}
+
+#[test]
+fn invalid_switches_stop_even_help_and_version_before_any_output() {
+    let dir = scratch();
+    let dir = dir.path();
+    let passwords = Passwords::start(dir, &[]);
+    std::fs::create_dir_all(dir.join("config/tabula")).unwrap();
+    for args in [
+        &["--version", "--reveal=maybe"][..],
+        &["--help", "--otp="],
+        &["item", "get", "db", "--reveal=maybe", "--reveal=false"],
+        &["item", "edit", "deploy", "--favorite=maybe"],
+        &["read", "op://dev/db/password", "--force=maybe", "-o", "copy"],
+        &["run", "--no-masking=maybe", "--", "/usr/bin/printf", "ran"],
+    ] {
+        let output = op(&passwords, dir, &[], args, "");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty() && stderr(&output).contains("true or false") && !stderr(&output).contains("maybe"), "{args:?}");
+        assert!(passwords.asked().is_empty() && !dir.join("copy").exists());
+    }
+    assert!(!dir.join("config/olo").exists());
+    assert_eq!(stdout(&passwords, dir, &["run", "--", "/usr/bin/printf", "%s", "--otp=maybe"]), "--otp=maybe");
+}
+
+#[test]
+fn help_and_version_leave_the_configuration_alone() {
+    let dir = scratch();
+    let dir = dir.path();
+    let passwords = Passwords::start(dir, &[]);
+    let old = dir.join("config/tabula");
+    std::fs::create_dir_all(&old).unwrap();
+    let run = |args: &[&str]| stdout(&passwords, dir, args);
+    let version = run(&["--version"]);
+    assert!(!version.trim().is_empty());
+    let help = run(&["--help"]);
+    assert!(help.contains("Usage:") && version != help);
+    assert_eq!(run(&["--version=false", "-v"]), version);
+    assert_eq!(run(&["--version", "-v=false"]), help);
+    assert_eq!(run(&["item", "-h=false", "--help=true"]), help);
+    assert!(!old.is_symlink() && !dir.join("config/olo").exists());
+    assert!(passwords.asked().is_empty());
+    run(&["item", "get", "db", "--help=false"]);
+    assert!(dir.join("config/olo").is_dir());
+    assert_eq!(passwords.asked(), ["query"]);
+}
+
+#[test]
+fn false_leaves_files_and_masking_in_place() {
+    let dir = scratch();
+    let dir = dir.path();
+    let reference = "op://dev/db/token";
+    let passwords = Passwords::start(dir, &[(reference, "fixture")]);
+    std::fs::write(dir.join("kept"), "keep").unwrap();
+    let output = op(&passwords, dir, &[], &["read", reference, "-o", "kept", "-f", "--force=false"], "");
+    assert!(!output.status.success() && passwords.asked().is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("kept")).unwrap(), "keep");
+    let output = op(&passwords, dir, &[("TEST_VALUE", reference)], &["run", "--no-masking=false", "--", "/usr/bin/printenv", "TEST_VALUE"], "");
+    assert_eq!(output.stdout, b"<concealed by 1Password>\n");
+    assert_eq!(stdout(&passwords, dir, &["read", reference, "-n", "--no-newline=false"]), "fixture\n");
+    assert_eq!(op(&passwords, dir, &[], &["inject", "--strict=false"], "text").stdout, b"text");
+}
+
+#[test]
+fn archive_switches_override_the_environment_and_earlier_values() {
+    let dir = scratch();
+    let passwords = Passwords::start(dir.path(), &[]);
+    for flags in [&[][..], &["--include-archive=false"], &["--include-archive=no", "--include-archive"]] {
+        let output = op(&passwords, dir.path(), &[("OP_INCLUDE_ARCHIVE", "true")], &[&["item", "get", "db"][..], flags].concat(), "");
+        assert!(output.status.success());
+    }
+    stdout(&passwords, dir.path(), &["item", "delete", "db", "--archive", "--archive=false"]);
+    assert_eq!(passwords.asked(), ["include archive", "query", "include archive", "delete"]);
 }
 
 /// Every form 1Password's template page gives, in one template. It checks

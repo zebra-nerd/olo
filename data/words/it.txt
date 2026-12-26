@@ -3126,6 +3126,9 @@ Impossibile raggiungere gli schermi di questo computer
 Can’t Reach {}
 Impossibile raggiungere {}
 
+Can’t be changed
+Non modificabile
+
 Can’t come back as it was: {} and {} more.
 Impossibile ripristinare {} e altri {}.
 
@@ -7908,6 +7911,18 @@ Tenuto per {} finché non ripartono
 Key Type
 Tipo di chiave
 
+Keyboard Capture
+Cattura della tastiera
+
+Keyboard captured
+Tastiera catturata
+
+Keyboard released
+Tastiera rilasciata
+
+Keys that type are kept for typing. Add {}, {} or {}.
+I tasti che scrivono sono riservati alla scrittura. Aggiungi {}, {} o {}.
+
 Leftovers
 Residui
 
@@ -8678,6 +8693,12 @@ Il suo programma dice di essere in questa
 Launch options to remove · {}
 Opzioni di avvio da rimuovere · {}
 
+Let an app capture the keyboard?
+Consentire a un’app di catturare la tastiera?
+
+Let “{}” capture the keyboard?
+Consentire a “{}” di catturare la tastiera?
+
 Looking… ({})
 Ricerca… ({})
 
@@ -8768,6 +8789,9 @@ Non mostrata. La usa solo la firma delle versioni.
 Olo Doctor sets up this key
 Olo Doctor configura questo tasto
 
+Olo Rescue
+Olo Rescue
+
 Olo can’t verify the fan record
 Olo non può verificare il registro delle ventole
 
@@ -8837,6 +8861,9 @@ Conversazione registrata · {}
 Recording {}
 Registrazione {}
 
+Release keyboard capture
+Rilascia la tastiera
+
 Remove Items
 Rimuovi elementi
 
@@ -8881,6 +8908,9 @@ Risolti
 
 Resolved by {} · {}
 Risolto da {} · {}
+
+Return edits these keys. They take the keyboard back from an app that captured it.
+Premi Invio per modificare questi tasti. Riprendono la tastiera a un’app che l’ha catturata.
 
 Reveal
 Mostra
@@ -9020,6 +9050,12 @@ Il selettore delle aree di lavoro appare quando Deskbar è in un angolo.
 There isn’t enough USB bandwidth for {}.
 La larghezza di banda USB non basta per {}.
 
+These keys can’t be changed. They open Olo Rescue whatever your settings are.
+Questi tasti sono fissi. Aprono Olo Rescue qualunque siano le tue impostazioni.
+
+These still work, so you can always get the keyboard back:
+Questi tasti funzionano sempre, così puoi riprendere la tastiera quando vuoi:
+
 Timer
 Autoscatto
 
@@ -9028,6 +9064,12 @@ Autoscatto:
 
 To comment on a pin, choose Comment… from the pin’s menu.
 Per commentare un pin, scegli Commenta… dal menu del pin.
+
+Type the keys. Esc cancels.
+Premi i tasti. Esc annulla.
+
+Until you come back to this window
+Finché non torni a questa finestra
 
 Update Olo on this computer to see this item’s other fields here.
 Aggiorna Olo su questo computer per vedere qui gli altri campi di questo elemento.
@@ -9050,6 +9092,12 @@ Pulire la cache dei pacchetti di pacman?
 
 Websites
 Siti web
+
+While its window is in front, the keys you press go to it, so Olo’s shortcuts won’t switch apps or lock the screen. This lasts until you quit the app.
+Quando la sua finestra è in primo piano, riceve i tasti che premi: le scorciatoie di Olo non cambiano app e non bloccano lo schermo. Dura finché non esci dall’app.
+
+While “{}” is in front, the keys you press go to it, so Olo’s shortcuts won’t switch apps or lock the screen. This lasts until you quit the app.
+Quando “{}” è in primo piano, riceve i tasti che premi: le scorciatoie di Olo non cambiano app e non bloccano lo schermo. Dura finché non esci dall’app.
 
 Write a comment
 Scrivi un commento
@@ -9953,6 +10001,24 @@ other: {n} disposizioni
 one: {n} disposizione. La ricerca trova anche quelle rare.
 other: {n} disposizioni. La ricerca trova anche quelle rare.
 
+{} is kept for Olo Rescue. Choose other keys.
+{} è riservato a Olo Rescue. Scegli altri tasti.
+
+{} is kept for quitting Olo in an emergency. Choose other keys.
+{} è riservato all’uscita di emergenza da Olo. Scegli altri tasti.
+
+{} is kept for switching to a text console. Choose other keys.
+{} è riservato al passaggio a una console di testo. Scegli altri tasti.
+
+{} is kept for “Release keyboard capture”. Choose other keys.
+{} è riservato a “Rilascia la tastiera”. Scegli altri tasti.
+
+{} releases it
+{} la rilascia
+
+{}, can’t be changed
+{}, non modificabile
+
 {}: keyboards there use {} too.
 {}: anche lì le tastiere usano {}.
 
@@ -9982,6 +10048,9 @@ Olo è impostato su Inglese (USA).
 
 Keep English (US)
 Mantieni Inglese (USA)
+
+“Release keyboard capture” always needs keys. It still has {}.
+“Rilascia la tastiera” ha sempre bisogno di tasti. Resta {}.
 
 “{}” uses these keys on this layout.
 “{}” usa questi tasti con questa disposizione.
@@ -12787,6 +12856,9 @@ Offline (perdita totale)
 
 Offset
 Scostamento
+
+Older AirPlay
+Vecchio AirPlay
 
 Older Versions…
 Versioni precedenti…
@@ -23690,6 +23762,9 @@ lo schermo integrato
 the command didn’t end in {} s
 il comando non è terminato entro {} s
 
+the command on the host was cut off before it finished
+il comando sull’host è stato interrotto prima di terminare
+
 the connection ended
 la connessione è terminata
 
@@ -23758,6 +23833,9 @@ la copia dell’host non è ciò che è stato inviato (dimensione o SHA-256 dive
 
 the host’s key couldn’t be read: {}
 impossibile leggere la chiave dell’host: {}
+
+the host’s {} didn’t answer in {} s
+{} sull’host non ha risposto entro {} s
 
 the key in the keyring is damaged
 la chiave nel portachiavi è danneggiata
@@ -29001,6 +29079,9 @@ Benvenuto
 There's no session to start
 Nessuna sessione da avviare
 
+The session couldn’t start
+Impossibile avviare la sessione
+
 The login service isn't answering ({})
 Il servizio di accesso non risponde ({})
 
@@ -29015,6 +29096,9 @@ Connesso da {} tramite {}
 
 Can’t check passwords ({})
 Impossibile verificare la password ({})
+
+Can’t unlock
+Impossibile sbloccare
 
 Swipe your finger or enter your password
 Scorri il dito o inserisci la password
@@ -37029,6 +37113,9 @@ Il colore di risalto di «{}» non è stato cambiato: {}
 
 {} on {}, {}
 {} su {}, {}
+
+{} only has an older AirPlay, which Olo can't send to.
+{} ha solo un vecchio AirPlay, a cui Olo non può inviare nulla.
 
 {} changed the accent colour of the project “{}” to {}
 {} ha cambiato il colore di risalto del progetto «{}» in {}

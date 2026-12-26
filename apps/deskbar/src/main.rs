@@ -45,6 +45,8 @@ mod bluetooth;
 #[cfg(test)]
 mod bluetooth_test;
 mod coming;
+#[cfg(test)]
+mod drag_test;
 mod ending;
 mod glances;
 mod home;
@@ -147,9 +149,12 @@ const PLATE: f32 = 3.0;
 /// Below the well, before the applications (on the 2-point grid, so
 /// the rows below land on pixels at 1.5×).
 const TRAY_FOOT: f32 = 4.0;
-/// How far a press on an application moves before it's a drag (a link
-/// to the program, dragged out).
+/// How far a press on an application moves before it's a drag (to
+/// another place in its list, or out as a link to its program).
 const DRAG_START: f32 = 6.0;
+/// How far past the bar's edge a held application goes before it leaves
+/// as a link: a drag to the end of the list often overshoots the bar.
+const DRAG_OUT: f32 = ROW_H;
 /// Between the tray's well and its first and last rows of icons, over
 /// what each icon's place gives it: a count's pill, which stands a
 /// little proud of its glyph's corner, came to a device pixel of the
@@ -1046,6 +1051,67 @@ fn now_secs() -> u64 {
 }
 
 impl Deskbar {
+    /// Deskbar as it starts, with nothing heard from app_server yet.
+    fn new(order: Vec<String>, spot: Spot, glances: glances::Glances, home: home::Home, tray_host: sni::Host) -> Self {
+        Deskbar {
+            drawing_for: None,
+            outputs: Vec::new(),
+            windows: Vec::new(),
+            maps: HashMap::new(),
+            order,
+            gone: HashMap::new(),
+            workspace: (0, 1),
+            showing: Vec::new(),
+            status: status::Status::default(),
+            power_policy: Default::default(),
+            seat: false,
+            caffeinated: false,
+            caffeinated_until: None,
+            caffeinated_lid: false,
+            clock: Default::default(),
+            menu_icons: true,
+            installed: Installed::default(),
+            scanning: true,
+            appimages: None,
+            home,
+            scanned_at: Some(Instant::now()),
+            entries: HashMap::new(),
+            installed_known: false,
+            asked_process: Default::default(),
+            last_focused: None,
+            tiling: Default::default(),
+            menu_output: None,
+            menu_workspace: None,
+            keys: KeyboardProfile::default(),
+            unread_dots: true,
+            folded: false,
+            spot,
+            over_tray: HashMap::new(),
+            others_collapsed: false,
+            apps: Vec::new(),
+            placement: Placement::default(),
+            running_group: false,
+            others_shown: Default::default(),
+            approval: approve::Status::default(),
+            approval_notes: None,
+            bluetooth_asks: Default::default(),
+            bluetooth_notes: None,
+            arrangement: (None, None),
+            notes_seen: None,
+            shaking: HashMap::new(),
+            tray_apps: Vec::new(),
+            tray_host,
+            badges: Vec::new(),
+            tray_pictures: HashMap::new(),
+            live: widgets::Live::new(),
+            glances,
+            pool_notes: None,
+            portal_notes: None,
+            portal_told: None,
+            sources: Default::default(),
+        }
+    }
+
     /// The installed application `app_id` is, from what was found
     /// installed; one not found starts a new look (an app just installed).
     fn entry(&mut self, app_id: &str) -> Option<DesktopEntry> {
@@ -1056,19 +1122,20 @@ impl Deskbar {
         found
     }
 
-    /// Whether `command` is one of the menu's applications or Preferences
-    /// panels (`BarView::command`).
     /// Whether Deskbar may ask the system to restart, shut down or sleep
     /// the computer: on its own session alone.
     fn may_power(&self) -> bool {
         self.seat && !on_an_agents_screen()
     }
 
+    /// Whether Deskbar offers this application, Preferences panel or
+    /// change to the order of applications (`BarView::command`).
     fn offers(&self, command: &str) -> bool {
         match command.split_once(':') {
             Some(("run", bin)) => self.installed.ours.iter().any(|b| *b == bin),
             Some(("desktop", id)) => self.installed.entries.iter().any(|e| e.id == id),
             Some(("pref", arg)) => self.installed.preferences && preference_panes().any(|(a, _, _)| *a == arg),
+            Some(("place-app", rest)) => self.placing(rest).is_some(),
             _ => false,
         }
     }
@@ -1240,6 +1307,33 @@ impl Deskbar {
     /// Keep each app in launch order as its windows open and close.
     fn place(&self, key: &str) -> usize {
         self.order.iter().position(|k| k == key).unwrap_or(usize::MAX)
+    }
+
+    /// Puts the application `team` just before `beside` in the list, or
+    /// just after it. There is one order for every workspace and display.
+    fn move_app(&mut self, team: &str, beside: &str, after: bool) {
+        if team == beside || !self.order.iter().any(|k| k == beside) {
+            return;
+        }
+        let Some(from) = self.order.iter().position(|k| k == team) else { return };
+        let key = self.order.remove(from);
+        let at = self.place(beside) + usize::from(after);
+        self.order.insert(at, key);
+    }
+
+    /// What `place-app:APP:BEFORE` names: the application to move, and the
+    /// one it goes before (None, for an empty BEFORE: the end). An
+    /// application with no id is listed as "pid:N", so each colon is tried,
+    /// and what can be read two ways names nothing. Nor does one that has
+    /// quit, though it keeps its place in the order a while.
+    fn placing(&self, rest: &str) -> Option<(String, Option<String>)> {
+        let listed = |k: &str| !self.gone.contains_key(k) && self.order.iter().any(|o| o == k);
+        let mut ways = rest.match_indices(':').filter_map(|(i, _)| {
+            let (app, before) = (&rest[..i], &rest[i + 1..]);
+            (listed(app) && (before.is_empty() || listed(before))).then(|| (app.to_owned(), (!before.is_empty()).then(|| before.to_owned())))
+        });
+        let way = ways.next();
+        way.filter(|_| ways.next().is_none())
     }
 
     /// The applications that run on with no windows, each given its place
@@ -1866,6 +1960,15 @@ impl Deskbar {
 
     fn run_command(&mut self, cmd: &str) {
         match cmd.split_once(':') {
+            // An application's place in the list, asked for by an agent
+            // ("APP:BEFORE"): what dragging its row does.
+            Some(("place-app", rest)) => {
+                if let Some((app, before)) = self.placing(rest)
+                    && let Some(beside) = before.clone().or_else(|| self.order.last().cloned())
+                {
+                    self.move_app(&app, &beside, before.is_none());
+                }
+            }
             // An inbox's card put under, the next (or the one before) on top.
             Some((direction @ ("inbox-prev" | "inbox-next"), id)) => {
                 // (Drawn on the layer over the bar, as readings are.)
@@ -2424,6 +2527,9 @@ impl Deskbar {
                     let notes = self.approval_notes.get_or_insert_with(|| olo_kit::notify::Notifier::with_events("Olo", "olo-deskbar", |_| {}));
                     notes.show(None, note);
                 }
+                if p.locked {
+                    return Taken::Locked;
+                }
             }
             Msg::Settings(s) => {
                 let seconds = s.clock.show_seconds != self.clock.show_seconds;
@@ -2640,6 +2746,8 @@ enum Taken {
     Map(String),
     /// Every bar drawn again.
     Changed,
+    /// The screen locked. Each bar must cancel its drag.
+    Locked,
     /// The displays changed: a bar on each, each drawn again.
     Displays,
     /// Settings the app itself acts on: the clock shows seconds now or
@@ -3346,8 +3454,10 @@ fn open_bar(model: Model, output: Option<String>) -> WindowHandle<BarView> {
             hot: None,
             open: None,
             press: None,
+            app_click: None,
+            app_rows: Vec::new(),
             pager_press: None,
-            pager_focus: olo_kit::FocusHandle::new(),
+            drag_focus: olo_kit::FocusHandle::new(),
             inbox_press: None,
             picture_press: None,
             picture_found: None,
@@ -3370,13 +3480,73 @@ fn row_zone(spot: Spot) -> i32 {
     if spot.is_row() { BAR_ROW as i32 } else { 0 }
 }
 
-/// A press on an application that may become a drag out of it.
+/// A press on an application that may become a drag: to another place in
+/// its list, or out of the bar as a link to its program.
 #[derive(Clone)]
 struct Press {
     at: Point<Pixels>,
+    /// Its row (`AppRow::key`).
+    key: String,
     team: String,
     icon: String,
     name: String,
+    /// Where the pointer is, once it has moved far enough to be a drag.
+    now: Option<Point<Pixels>>,
+    /// It was taken out of the bar and has no program to link to.
+    no_link: bool,
+}
+
+/// An application's row or button, as last drawn.
+struct AppRow {
+    key: String,
+    team: String,
+    /// The display and workspace it is listed under (no workspace: in
+    /// Background). A drag stays among these.
+    group: (Option<String>, Option<u32>),
+    bounds: Bounds<Pixels>,
+}
+
+/// Where a dragged application would go: before `beside`, or after it,
+/// and the line that shows it.
+#[derive(Debug, PartialEq)]
+struct AppDrop {
+    beside: String,
+    after: bool,
+    /// Its own place among the rows shown. (In the order they share, other
+    /// workspaces' applications may lie between it and `beside`.)
+    own: bool,
+    line: Bounds<Pixels>,
+}
+
+/// Where the application in row `key` goes if let go of at `at`, among the
+/// `rows` of its own group, on a bar of this `size` (`across`: a row of
+/// buttons). None once its row has gone.
+fn drop_among(rows: &[AppRow], key: &str, at: Point<Pixels>, across: bool, size: olo_kit::Size<Pixels>) -> Option<AppDrop> {
+    const LINE: f32 = 2.0;
+    let group = &rows.iter().find(|r| r.key == key)?.group;
+    let mut last = None;
+    let mut next = None;
+    for row in rows.iter().filter(|r| r.group == *group) {
+        let middle = row.bounds.center();
+        if if across { at.x < middle.x } else { at.y < middle.y } {
+            next = Some(row);
+            break;
+        }
+        last = Some(row);
+    }
+    let (row, after) = next.map(|r| (r, false)).or(last.map(|r| (r, true)))?;
+    let own = row.key == key || last.is_some_and(|r| r.key == key);
+    let b = row.bounds;
+    // (At the bar's very end, clear of its edge.)
+    let line = if across {
+        let x = if after { f32::from(b.right()) + ROW_BUTTON_GAP / 2.0 } else { f32::from(b.left()) - ROW_BUTTON_GAP / 2.0 };
+        rect(x - LINE / 2.0, f32::from(b.top()), LINE, f32::from(b.size.height))
+    } else {
+        let y = f32::from(if after { b.bottom() } else { b.top() });
+        let y = (y - LINE / 2.0).min(f32::from(size.height) - LINE - 1.0);
+        rect(f32::from(b.left()) + olo_kit::metrics::TIGHT, y, f32::from(b.size.width) - 2.0 * olo_kit::metrics::TIGHT, LINE)
+    };
+    Some(AppDrop { beside: row.team.clone(), after, own, line })
 }
 
 /// An inbox button press captured at mouse-down so a redraw while the button
@@ -3410,8 +3580,15 @@ struct BarView {
     /// What a menu is open from.
     open: Option<SharedString>,
     press: Option<Press>,
+    /// Only the row whose press ended without a drag can take this click.
+    /// If the lock swallowed a release, the kit can report both presses
+    /// on the next release over that row. Take the click once.
+    app_click: Option<String>,
+    /// The applications as last drawn.
+    app_rows: Vec<AppRow>,
     pager_press: Option<pager::Press>,
-    pager_focus: olo_kit::FocusHandle,
+    /// Takes Escape while a window or an application is dragged.
+    drag_focus: olo_kit::FocusHandle,
     /// Inbox footer/receipt button captured at mouse-down.
     inbox_press: Option<InboxPress>,
     /// An inbox card's picture held, to be dragged out as its file.
@@ -3449,6 +3626,7 @@ struct BarView {
 enum BarMsg {
     /// The model changed.
     Changed,
+    Locked,
     /// A reading came: the widgets drawn again, and this widget's tip
     /// made again if the pointer is on it.
     Meters(Option<u32>),
@@ -3469,6 +3647,15 @@ enum BarMsg {
 }
 
 impl BarView {
+    fn cancel_drag(&mut self, cx: &mut Cx<Self>) -> bool {
+        let pager = self.end_pager(cx).is_some();
+        if self.end_app_press(cx).is_some() {
+            cx.invalidate();
+            return true;
+        }
+        pager
+    }
+
     fn end_pager(&mut self, cx: &mut Cx<Self>) -> Option<pager::Press> {
         let press = self.pager_press.take()?;
         if press.captured {
@@ -3486,6 +3673,92 @@ impl BarView {
             if !current {
                 self.end_pager(cx);
             }
+        }
+    }
+
+    /// Whether an application is being dragged, not only pressed. No tip
+    /// opens under it.
+    fn dragging(&self) -> bool {
+        self.press.as_ref().is_some_and(|p| p.now.is_some())
+    }
+
+    /// Where the application being dragged would go.
+    fn app_drop(&self) -> Option<AppDrop> {
+        let press = self.press.as_ref()?;
+        let at = press.now.filter(|at| !self.off_bar(*at))?;
+        drop_among(&self.app_rows, &press.key, at, self.spot.is_row(), size(px(self.width), px(self.height)))
+    }
+
+    fn off_bar(&self, at: Point<Pixels>) -> bool {
+        let out = |v: Pixels, end: f32| f32::from(v) < -DRAG_OUT || f32::from(v) > end + DRAG_OUT;
+        out(at.x, self.width) || out(at.y, self.height)
+    }
+
+    /// The press on an application over, dragged or not, with nothing moved.
+    fn end_app_press(&mut self, cx: &mut Cx<Self>) -> Option<Press> {
+        let press = self.press.take()?;
+        if press.now.is_some() {
+            cx.set_layer_keyboard(LayerKeyboard::None);
+        }
+        Some(press)
+    }
+
+    /// The pointer moved with an application held: far enough, and a line
+    /// shows where it would go; off the bar, it is a link to its program,
+    /// wherever it's dropped (BeOS's Deskbar made links the same way).
+    fn app_moved(&mut self, e: &MouseMoveEvent, cx: &mut Cx<Self>) {
+        let was = self.app_drop();
+        let off = self.off_bar(e.position);
+        let Some(press) = &mut self.press else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.end_app_press(cx);
+            cx.invalidate();
+            return;
+        }
+        if press.now.is_none() {
+            let moved = e.position - press.at;
+            if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START {
+                return;
+            }
+            tip::cancel(cx);
+            self.drag_focus.focus_if_none(cx);
+            cx.set_layer_keyboard(LayerKeyboard::Exclusive);
+        }
+        press.now = Some(e.position);
+        if off && !press.no_link {
+            let program = self.model.read().program(&press.team);
+            match program {
+                Some(program) => {
+                    let mut drag = dnd::as_link(dnd::files(&[program], true, false));
+                    drag.icon = dnd::picture(cx, &press.icon, 32.0, Some(&press.name), point(px(16.0), px(16.0)));
+                    self.end_app_press(cx);
+                    cx.invalidate();
+                    dnd::start(cx, drag, |_| BarMsg::Changed);
+                    return;
+                }
+                None => press.no_link = true,
+            }
+        }
+        if self.app_drop() != was {
+            cx.invalidate();
+        }
+    }
+
+    /// The button let go at `at`: a dragged application takes its place.
+    fn app_released(&mut self, at: Point<Pixels>, cx: &mut Cx<Self>) {
+        self.app_click = None;
+        if let Some(now) = self.press.as_mut().and_then(|p| p.now.as_mut()) {
+            *now = at;
+        }
+        let to = self.app_drop();
+        let Some(press) = self.end_app_press(cx) else { return };
+        if press.now.is_none() {
+            self.app_click = Some(press.key);
+            return;
+        }
+        cx.invalidate();
+        if let Some(to) = to.filter(|to| !to.own) {
+            self.model.update(|d| d.move_app(&press.team, &to.beside, to.after));
         }
     }
 
@@ -3710,6 +3983,8 @@ impl Pointer {
 struct Drawing {
     paint: Vec<Box<dyn Fn(&mut Painter)>>,
     hits: Vec<Element>,
+    /// The applications, for a drag among them.
+    apps: Vec<AppRow>,
     /// A dot is shaking: drawn again next frame.
     animating: bool,
     /// A dot has begun to drain.
@@ -3934,7 +4209,7 @@ fn hit_tipped(view: &ViewRef<BarView>, key: &str, r: Bounds<Pixels>, tip_text: O
             if let Some(id) = widget_of(&key) {
                 v.update(cx, move |v, cx| {
                     v.set_hot(&key, on, cx);
-                    let card = if on { v.model.read().card(id) } else { None };
+                    let card = if on && !v.dragging() { v.model.read().card(id) } else { None };
                     let (beside, side) = widget_card_place(v.spot, r);
                     match card {
                         Some(card) => tip::hover_card_beside(cx, key, card, r, beside, side, on),
@@ -3943,10 +4218,13 @@ fn hit_tipped(view: &ViewRef<BarView>, key: &str, r: Bounds<Pixels>, tip_text: O
                 });
                 return;
             }
-            v.update(cx, move |v, cx| v.set_hot(&key, on, cx));
-            if let Some(t) = &t {
-                tip::hover(cx, k.clone(), t.clone(), anchor, on);
-            }
+            let t = t.clone();
+            v.update(cx, move |v, cx| {
+                if let Some(t) = t {
+                    tip::hover(cx, key.clone(), t, anchor, on && !v.dragging());
+                }
+                v.set_hot(&key, on, cx);
+            });
         })
         .on_mouse_down(MouseButton::Left, move |_, cx| tip::pressed(cx, pk.clone()))
         .on_mouse_down(MouseButton::Right, move |_, cx| tip::pressed(cx, rk.clone()))
@@ -4041,6 +4319,12 @@ impl View for BarView {
                 self.check_pager(cx);
                 cx.invalidate();
             }
+            BarMsg::Locked => {
+                // If the screen locks before Deskbar gets the keyboard,
+                // Deskbar won't receive a keyboard leave.
+                self.cancel_drag(cx);
+                cx.invalidate();
+            }
             BarMsg::PictureFound(file, id, still) => self.picture_found = Some((file, id, still)),
             // Dropped somewhere as its file: it has been used, so it is
             // read, as when dragged out of its banner (its card leaves the
@@ -4071,16 +4355,24 @@ impl View for BarView {
         }
     }
 
+    fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
+        if !active {
+            self.cancel_drag(cx);
+        }
+    }
+
     /// Closed under it (the compositor took its display's surface): the
     /// app opens another as soon as its display is listed again.
     fn window_closing(&mut self, cx: &mut Cx<Self>) {
-        self.end_pager(cx);
+        self.cancel_drag(cx);
         tell(Msg::BarClosing(cx.window_id()));
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         let view = cx.view_ref();
-        let pointer = Pointer { hot: self.hot.clone(), open: self.open.clone() };
+        // (The application being dragged stays lit, not the one it is over.)
+        let held = self.press.as_ref().filter(|p| p.now.is_some()).map(|p| p.key.clone().into());
+        let pointer = Pointer { hot: held.or_else(|| self.hot.clone()), open: self.open.clone() };
         let model = self.model.clone();
         // (At the bottom, drawn again at once if what's over the tray
         // changed height: the tray and the tile go under it.)
@@ -4129,11 +4421,25 @@ impl View for BarView {
             self.fading = true;
             cx.after(Duration::from_secs(20), BarMsg::Faded);
         }
+        self.app_rows = std::mem::take(&mut drawing.apps);
+        // (The application held quit, or its group folded: the drag ends.)
+        if self.press.as_ref().is_some_and(|p| !self.app_rows.iter().any(|r| r.key == p.key)) {
+            self.end_app_press(cx);
+        }
+        if let Some(AppDrop { line, .. }) = self.app_drop() {
+            drawing.paint(move |g| {
+                let at = style::snap_centred(g, line.center(), f32::from(line.size.width), f32::from(line.size.height));
+                g.paint_quad(olo_kit::fill(at, c(theme::palette().control_highlight)).corner_radii(px(1.0)));
+            });
+        }
         let paint = drawing.paint;
         div()
-            .track_focus(&self.pager_focus)
+            .on_drag_move(cx.listener(|bar: &mut Self, e: &MouseMoveEvent, cx| bar.app_moved(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|bar: &mut Self, e: &olo_kit::MouseUpEvent, cx| bar.app_released(e.position, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|bar: &mut Self, e: &olo_kit::MouseUpEvent, cx| bar.app_released(e.position, cx)))
+            .track_focus(&self.drag_focus)
             .on_key_down(cx.listener(|bar: &mut Self, e: &olo_kit::KeyDownEvent, cx| {
-                if e.keystroke.key == "escape" && bar.end_pager(cx).is_some() {
+                if e.keystroke.key == "escape" && bar.cancel_drag(cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -4166,7 +4472,7 @@ impl Deskbar {
         let pager_press = bar.pager_press.as_ref();
         let display = self.shown_on(output);
         self.drawing_for = display.clone();
-        let mut d = Drawing { paint: Vec::new(), hits: Vec::new(), animating: false, fading: false, placed: Vec::new(), retext: Vec::new() };
+        let mut d = Drawing { paint: Vec::new(), hits: Vec::new(), apps: Vec::new(), animating: false, fading: false, placed: Vec::new(), retext: Vec::new() };
 
         // ---- folded away: only the button that unfolds it
         // Where it is: at the bottom it stacks upward, its tile in the
@@ -5234,9 +5540,9 @@ impl Deskbar {
     /// An application's row at `r`: its icon and name, recessed while
     /// it has the focus, highlighted while Twitcher is on it. A click
     /// brings it forward, all its windows; the right button opens the
-    /// menu of them; files dropped on it open with it; dragged out, it is
-    /// a link to the program. Under workspace `ws`'s heading, it is its
-    /// windows there.
+    /// menu of them; files dropped on it open with it; dragged, it goes
+    /// elsewhere in its list, or off the bar as a link to the program.
+    /// Under workspace `ws`'s heading, it is its windows there.
     #[allow(clippy::too_many_arguments)]
     fn team_row(
         &mut self,
@@ -5421,14 +5727,23 @@ impl Deskbar {
         let dsp = display.map(str::to_owned);
         let (m, v, k) = (model.clone(), view.clone(), key.clone());
         let menu_team = team.clone();
-        let (m_down, v_down, m_move, v_move, v_up) = (model.clone(), view.clone(), model.clone(), view.clone(), view.clone());
-        let press = Press { at: point(px(0.0), px(0.0)), team: team.key.clone(), icon: team.icon.clone().unwrap_or_else(|| "application".into()), name: team.name.clone() };
+        d.apps.push(AppRow { key: key.clone(), team: team.key.clone(), group: (dsp.clone(), ws), bounds: r });
+        let press = Press {
+            at: point(px(0.0), px(0.0)),
+            key: key.clone(),
+            team: team.key.clone(),
+            icon: team.icon.clone().unwrap_or_else(|| "application".into()),
+            name: team.name.clone(),
+            now: None,
+            no_link: false,
+        };
         let mut row = hit(view, &key, r, (!show_name).then(|| team.name.clone()))
             .on_any_button(move |e, cx| match button(e) {
                 // A click brings the application forward, every window of
                 // it (with ⌘ held, starts a copy of it of its own, where
                 // the app can run beside one); the right button opens the
                 // menu of them, to choose one.
+                MouseButton::Left if cx.update_main_view(|bar: &mut BarView, _| bar.app_click.take()).flatten().as_ref() != Some(&k) => {}
                 MouseButton::Left if command_held() && !runs_once(&team_key_) => m.update(|d| d.launch_again(&team_key_)),
                 MouseButton::Left => m.read().bring_forward(&team_key_, dsp.as_deref(), ws),
                 MouseButton::Right => {
@@ -5439,36 +5754,13 @@ impl Deskbar {
                 }
                 _ => {}
             })
-            // Dragged out: a link to its program, wherever it's dropped
-            // (BeOS's Deskbar made links the same way).
+            // Held, it may be dragged (`BarView::app_moved`).
             .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, cx| {
                 let side = (32.0 * cx.scale_factor().ceil()).round() as u32;
                 let _ = icons::bitmap(&press.icon, side);
-                let _ = &m_down;
-                let press = Press { at: e.position, ..press.clone() };
-                v_down.update(cx, move |v, _| v.press = Some(press));
-            })
-            .moves_matter_while_pressed()
-            .on_mouse_move(move |e: &MouseMoveEvent, cx| {
-                if e.pressed_button != Some(MouseButton::Left) {
-                    return;
-                }
-                let (at, m) = (e.position, m_move.clone());
-                v_move.update(cx, move |v, cx| {
-                    let Some(p) = v.press.clone() else { return };
-                    let moved = at - p.at;
-                    if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START {
-                        return;
-                    }
-                    v.press = None;
-                    let Some(program) = m.read().program(&p.team) else { return };
-                    let mut drag = dnd::as_link(dnd::files(&[program], true, false));
-                    drag.icon = dnd::picture(cx, &p.icon, 32.0, Some(&p.name), point(px(16.0), px(16.0)));
-                    tip::hide(cx);
-                    dnd::start(cx, drag, |_| BarMsg::Changed);
-                });
-            })
-            .on_mouse_up(MouseButton::Left, move |_, cx| v_up.update(cx, move |v, _| v.press = None));
+                // A click from `click_at` already has its release queued.
+                cx.update_main_view(|bar: &mut BarView, _| bar.press = Some(Press { at: e.position, ..press.clone() }));
+            });
         if takes_drops {
             let (m, tk) = (model.clone(), team.key.clone());
             row = row.on_drop(move |paths: &ExternalPaths, _cx| {
@@ -5538,7 +5830,7 @@ impl Deskbar {
                             press.position = position;
                             if !press.captured && press.window.is_some() && pager::moved(press) {
                                 press.captured = true;
-                                view.pager_focus.focus_if_none(cx);
+                                view.drag_focus.focus_if_none(cx);
                                 cx.set_layer_keyboard(LayerKeyboard::Exclusive);
                             }
                             cx.invalidate();
@@ -6491,6 +6783,7 @@ impl Hub {
                         }
                     }
                     Taken::Changed => self.tell_bars(|| BarMsg::Changed),
+                    Taken::Locked => self.tell_bars(|| BarMsg::Locked),
                     Taken::Settings { seconds, bars } => {
                         if let Some(on) = seconds {
                             let _ = self.seconds.send(on);
@@ -6599,63 +6892,8 @@ fn main() {
         let mut glances = glances::Glances::new();
         glances.restore_receipts(restored_receipts);
         let initial = olo_kit::settings::current();
-        let model: Model = Arc::new(Mutex::new(Deskbar {
-            drawing_for: None,
-            outputs: Vec::new(),
-            windows: Vec::new(),
-            maps: HashMap::new(),
-            order,
-            gone: HashMap::new(),
-            workspace: (0, 1),
-            showing: Vec::new(),
-            status: status::Status::default(),
-            power_policy: Default::default(),
-            seat: false,
-            caffeinated: false,
-            caffeinated_until: None,
-            caffeinated_lid: false,
-            clock: Default::default(),
-            menu_icons: true,
-            installed: Installed::default(),
-            scanning: true,
-            appimages: None,
-            home: home::Home::follow(proxy.clone()),
-            scanned_at: Some(Instant::now()),
-            entries: HashMap::new(),
-            installed_known: false,
-            asked_process: Default::default(),
-            last_focused: None,
-            tiling: Default::default(),
-            menu_output: None,
-            menu_workspace: None,
-            keys: KeyboardProfile::default(),
-            unread_dots: true,
-            folded: false,
-            spot: initial.as_ref().map(|s| s.deskbar.spot()).unwrap_or_default(),
-            over_tray: HashMap::new(),
-            others_collapsed: false,
-            apps: Vec::new(),
-            placement: Placement::default(),
-            running_group: false,
-            others_shown: Default::default(),
-            approval: approve::Status::default(),
-            approval_notes: None,
-            bluetooth_asks: Default::default(),
-            bluetooth_notes: None,
-            arrangement: (None, None),
-            notes_seen: None,
-            shaking: HashMap::new(),
-            tray_apps: Vec::new(),
-            tray_host,
-            badges: Vec::new(),
-            tray_pictures: HashMap::new(),
-            live: widgets::Live::new(),
-            glances,
-            pool_notes: None,
-            portal_notes: None,
-            portal_told: None,
-            sources: Default::default(),
-        }));
+        let spot = initial.as_ref().map(|s| s.deskbar.spot()).unwrap_or_default();
+        let model: Model = Arc::new(Mutex::new(Deskbar::new(order, spot, glances, home::Home::follow(proxy.clone()), tray_host)));
         let (seconds, ticking) = mpsc::channel();
         tick(ticking);
         // Keep the usual early bars. When the choice is unknown or only

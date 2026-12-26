@@ -358,6 +358,7 @@ dependencies = [
  "olo-hvif",
  "olo-images",
  "olo-interface",
+ "olo-kit",
  "olo-kit-base",
  "olo-login-key",
  "olo-palm",
@@ -8056,6 +8057,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tempfile",
  "zeroize",
 ]
 
@@ -9692,6 +9694,7 @@ dependencies = [
  "async-lock",
  "blocking",
  "fast_image_resize",
+ "futures-lite",
  "gbm 0.18.0",
  "libc",
  "memmap2",
@@ -9951,7 +9954,10 @@ dependencies = [
  "olo-system",
  "olo-theme",
  "olo-xdg",
+ "tempfile",
  "tracing",
+ "wayland-client",
+ "wayland-protocols 0.32.13",
 ]
 
 [[package]]
@@ -10519,6 +10525,7 @@ dependencies = [
  "hkdf",
  "libc",
  "libloading",
+ "memchr",
  "num-bigint 0.4.8",
  "nvml-wrapper",
  "olo-boot-gpu",

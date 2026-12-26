@@ -2645,6 +2645,14 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   it is visible) until `false` or the window closes; app_server counts
   these in `PowerStatus::app_inhibitors`. The Viewer and Quick Look hold
   one while a video plays.
+* Every key: `cx.set_keyboard_capture(true)` asks for the keys that
+  Olo's shortcuts would take, while the window is in front, until
+  `false` or the window closes. The person is asked once for each run of
+  the program and can take the keyboard back at any time, so
+  `View::keyboard_captured(on)` says when capture begins, pauses and
+  ends, and `cx.captures_keyboard()` whether the window has it now. A
+  window that isn't in front hasn't. The keys come as they are pressed:
+  ⌘C is Super and C there. See "Keyboard capture".
 * Activation. A focused app can bring a window forward with recent
   input. It can also pass the token from `cx.activation_token(done)` to
   another app, as when opening a link. Olo apps can ask directly or
@@ -2691,6 +2699,19 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   `olo_kit::watch_password_displays` hears app_server's displays in
   `olo_protocol::password_displays`' order (the main display first,
   dark ones last), now and on every change, on a thread of its own.
+* The note under the lock and login screens' password field:
+  `olo_kit::PanelNote::new(text, width, room)`. It wraps, `growth()` is
+  how much taller the panel is for it, and `draw(…)` centres its rows
+  (`paragraph(…)` does it for the lock screen, which centres its text to
+  a part of a pixel). Rows of a text with right-to-left words are broken
+  in the order the words are read, which isn't the order `Para` has their
+  glyphs in (`Para::rows` has none then). Within a row such words are still
+  drawn from left to right, as everywhere in Olo: the text engine
+  (`layout_line`) doesn't order them.
+  Text with no room keeps its start and its last two rows, with “…”
+  between. An agent reads the whole text as one label. `olo_kit::NOTE_ROW`
+  is a row's height, for a panel with two notes (the login screen's
+  refusal and PAM's question).
 * Remote Desktop's line under the lock and login screens' panel:
   `olo_kit::remote_line(text)`, `REMOTE_LINE_GAP` below the panel, its
   monitor `olo_kit::monitor_mark` (Preferences' panel of a device
@@ -2789,7 +2810,7 @@ and offers actions; where it is dropped picks the type and the action.
   files dropped on a running application's row and opens them with it
   (`open::open_with(handler, paths)`: our apps get them all as
   arguments, a desktop entry at once with %F/%U or once each). Dragging
-  a row out carries the application's program as a link (ours, or an
+  a row off Deskbar carries the application's program as a link (ours, or an
   entry whose command is a program alone); Tracker makes a link named
   as the application, and draws links to our programs with their icons
   (`Entry::app_icon`). Hit-test a drag where the button went down: by
@@ -3071,7 +3092,9 @@ with no grab and an empty input region, so it takes no clicks; a
 card's takes the pointer, below), below
 the thing or else above it, slid to stay on the screen; it comes after
 a rest, at once if another showed a moment ago, and not after a click
-(`tip::pressed`). A text tip says at most 12 lines and 600 characters,
+(`tip::pressed`). As a drag begins in the window, `tip::cancel(cx)` puts
+the tip away with any still waiting to show, which `tip::hide` keeps. A
+text tip says at most 12 lines and 600 characters,
 cut short with "…" past them: a tip is a glance, and a cut text's whole
 (a file's line) can be any length. `tip::retext(cx, key, text)` changes what a
 tip showing says (a live value: Deskbar's widgets' tips), resized and
@@ -5744,7 +5767,8 @@ it.
   clusters, so a cut never leaves a letter's mark alone after "…": a
   decomposed "é" as macOS names files, Hindi's vowel signs, an emoji's
   skin tone; plain ASCII is cut as by characters),
-  `style::label_spaced` and `text_width_spaced` (letters
+  `style::label_whole` (a remark after a name, drawn only where all of
+  it fits), `style::label_spaced` and `text_width_spaced` (letters
   spaced out, CSS's letter-spacing, kerning kept: small bold capitals
   such as a tab group's label; `ShapedLine::tracked`, the spaced line
   kept so it isn't shaped again), `style::selection_band`, `style::selection_wash` (a thing
@@ -6782,7 +6806,8 @@ it.
 - `TextRun::size` (a run at a size of its own in one line:
   code in a paragraph); `Painter::paint_image_nearest` (a picture drawn
   with nearest sampling); `WindowCx::set_keep_awake(on)` (idle-inhibit
-  while the window shows); `WindowCx::display_bounds` is the display a
+  while the window shows); `WindowCx::set_keyboard_capture(on)`
+  (keyboard-shortcuts-inhibit, "Keyboard capture"); `WindowCx::display_bounds` is the display a
   window is on (`olo_kit::displays()` lists them all, to size a
   window for its content before it opens); displays' sizes are xdg-output's, in points,
   so right at fractional scales (wl_output's whole-number scale made a
@@ -7144,6 +7169,8 @@ it.
   while not, and no window read; `cargo run -p olo-capture --example
   live` measures it in a test desktop). `Cell::icon_text(g, icon, fallback,
   text)`: a list cell's 16-point icon and name, which names its row.
+  `Cell::ground` is the colour its row is drawn on, selected or not:
+  quieter text in a cell is `style::secondary_on(p, cell.ground)`.
   `image_view::from_bgra` makes a picture of pixels in the kit's own order
   (a captured frame). A `TextControl` whose field is disabled
   (`TextField::set_enabled(false)`) is drawn faded, label and well, and
@@ -9122,6 +9149,29 @@ with `--revert-plymouth`.
   `olo-login-greeter` (in without a question), running `olo-session
   --tty-udev --greeter`; it comes back when it ends and when the person
   logs out.
+* **A session that doesn't start** brings the login screen back, which
+  says why. The worker reports it (PAM refused the session, the account
+  has gone, no process, no such program), or ends without a word and its
+  exit status is the reason. The greeter that asked for the session has
+  quit by then, so the daemon keeps the reason and tells the next one
+  once, after its `Users`: `Event::Error` with a `cause`, which the
+  greeter shows under “The session couldn’t start”. The `reason` beside
+  it is the whole sentence, for a greeter of an earlier build. A daemon
+  runs until the computer restarts, while the workers and the greeters it
+  starts are the ones installed since, so a field added to these messages
+  is optional both ways (`Event::Failed`'s `wrong` too). A PAM module
+  that asks something as the session opens gets no answer, because the
+  greeter that could ask the person has quit, and the session is refused.
+  One that asks something in the login screen's own service
+  (`olo-login-greeter`) gets none either. That session is refused, and the
+  daemon tries again as it does for a greeter that ended.
+* **A login screen that can't be started** ends the daemon with exit 1
+  when no person's session is there or starting. Nothing would try
+  again, and the seat would have neither a desktop nor a login screen.
+  systemd starts the daemon again (`Restart=always`), or another login
+  screen where that keeps failing (`OnFailure=`).
+* **Out of descriptors**, both accept loops wait before they try again
+  (`accept_each`: 10 ms, doubling to 1 s).
 * **The session divided** (the worker, for a person's Olo session
   only: not the greeter's, nor another desktop chosen at the login
   screen; for what the supervisor does with it, and not able to keep
@@ -9209,7 +9259,31 @@ with `--revert-plymouth`.
   takes the keyboard (`LayerKeyboard::Exclusive`, moved with the
   panel): the person's picture, who (a choice when there are several),
   their password, what the ways in say ("Place your finger on the
-  reader"), the session, and Sleep, Restart and Shut Down. Until
+  reader"), the session, and Sleep, Restart and Shut Down. A wrong
+  password shakes the panel and says “Incorrect password”. Any other
+  refusal (an account that has expired, or one that pam_faillock has
+  locked) says “Can’t sign in” with the module's own error under it, the
+  lockout's notice, or PAM's words, and doesn't shake. A banner that PAM
+  shows before it refuses isn't taken for the reason. The refusal stays
+  until the person types or chooses someone else, though the next login
+  begins by itself meanwhile. What that one says before it asks for a
+  password shows only under “Incorrect password”: the wrong password may
+  have locked the account.
+  The field is for whatever PAM asks. PAM's own question for the password
+  is never shown, since the field says “Password” (nor is a question
+  without words). Any other (“Verification code:”) shows at once in the
+  panel's text colour, 6 points under a refusal or a notice, or in their
+  place, and stays while the person types. The field then has no hint, has
+  the question as its name for agents, and shows what is typed where PAM
+  asked for that (`PAM_PROMPT_ECHO_ON`). It is emptied each time it is for
+  another answer, so a password is never there to read. Where the panel
+  has no room for both texts, the question is cut last.
+  A login that PAM ends before it asks for
+  anything, with a refusal or with no session to start, is begun again
+  after 1 s, doubling to 30 s; choosing a person begins at once.
+  A long reason makes the card taller (`olo_kit::PanelNote`): what is
+  over it stays, and what is under it moves down, to 16 points above the
+  power buttons at most, with room kept for the keyboard's row. Until
   app_server has said which display is main, the first window has it.
   The greeter's own app_server picks the main display from its own
   settings, so without a choice saved there it is the first display
@@ -9219,6 +9293,28 @@ with `--revert-plymouth`.
   panel). It
   used to put the panel on the first display in a hash map's order,
   which changed from one start to the next (2026-12-15).
+* **A lockout that ends while the login screen waits.** pam_faillock
+  decides as a login begins, and at the login screen that is long before
+  the person types. A login that began while the account was locked
+  refuses the right password after the lock has ended too. So the worker
+  tells the daemon that its login has said the account is locked
+  (`FromWorker::Prompt`'s `locked`, by `olo_system::auth::says_locked`,
+  as the lock screen's check does), and the daemon gives the password to
+  a login it begins then (`Daemon::answer`). Where that one asks for
+  something else first, hidden or not, the password is dropped and the
+  person is asked. Only a login whose first question is the hidden one is
+  begun again so. One that asked something else before it still says that
+  the account is locked, and its refusal isn't a wrong password.
+  With pam_faillock `silent` nothing says that the account is locked, so
+  this can't help, and the refusal says “Incorrect password”.
+* **PAM's language at the login screen.** PAM's modules translate their
+  words only in a program that has set its locale. `olo-login`'s worker
+  sets `LC_CTYPE` and `LC_MESSAGES` as it starts, from
+  `/etc/locale.conf`, which its unit reads. Where that locale isn't
+  installed PAM speaks English. The worker gives the greeter PAM's own
+  question for the password in English (“Password:”), by which every
+  build of the greeter knows it (`olo_system::auth::asks_password`). The
+  lock screen doesn't set its locale yet, so PAM speaks English there.
 * **Remote Desktop before sign-in** (#152; the service's side is in
   "Remote Desktop's service"). Olo Doctor enrols the person who allows
   it, with an administrator's password (`olo-doctor
@@ -9277,7 +9373,20 @@ with `--revert-plymouth`.
   login screen comes back. The worker says the session started only once
   its program runs: the child writes why its exec failed down a pipe the
   exec closes unwritten, so a session whose program isn't there, or
-  whose terminal can't be opened, is a failure and no sign-in.
+  whose terminal can't be opened, is a failure and no sign-in. On a seat
+  the program is started by `olo-session --exec`, which is handed the
+  pipe (`OLO_EXEC_FAILED_FD`, `olo_system::fds::exec_failed`), marks it
+  close-on-exec and takes the variable out of the session's environment.
+  An `olo-session` of an earlier release would leave the pipe open in the
+  desktop, and the worker would wait for it to close until the person
+  logged out. So the worker hands it only to one whose file has the
+  variable's name in it (`fds::says_exec_failed`), and both installers
+  copy `olo-session` before `olo-login`. Two failures still count as a
+  session started, since the pipe closes as it does when a program starts:
+  one that an earlier `olo-session` couldn't start, and an `olo-session`
+  killed before it says anything.
+  Before 2026-12-25 the pipe closed as `olo-session` itself started, so
+  on a seat a missing program counted as a session started.
   `olo-login` passes sockets and counts only.
   It never reads the Remote Desktop password or the service's files.
 * **Plymouth handed over as GDM does** (apps/login `plymouth.rs`,
@@ -9465,7 +9574,12 @@ computer: the firmware's own logo still comes first, before Linux.
   held; a second request after the sign-in is refused; and each refused
   connection is closed. `a_session_starting_is_never_stopped_for_a_device`:
   a device that asks while a session starts is refused `busy`, and one
-  whose session never starts gets no `signed_in`. The greeter's
+  whose session never starts gets no `signed_in`.
+  `a_session_that_doesnt_start_brings_the_login_screen_back_with_the_reason`
+  and `a_daemon_that_cant_start_the_login_screen_ends` have the daemon run
+  the login screen's session too: it does in a test whose `DIR/programs`
+  has a stand-in for `olo-session`, which also starts each session's
+  program (`--exec`). The greeter's
   `a_remote_sign_in_keeps_the_remembered_session`. To picture the
   greeter's line, run the daemon and the greeter as below and play the
   device the same way: listen on `DIR/remote-greeter.sock`, then send
@@ -9862,6 +9976,10 @@ at 60 or 120 Hz (`refresh` is 60000 or 120000 in millihertz). The width
 can be 320 to 6144, the height 240 to 6144, with at most 16,777,216
 pixels. The original modes stay available, plus the current size while
 it differs. Without the variable only the original modes are accepted.
+app_server binds the new framebuffer before accepting a size. If that
+fails, the viewer keeps the previous mode and picture. A resize keeps
+neighbouring displays together and refits windows even when the request
+also sets `enabled` to true on a display that's already on.
 
 Each headless screen draws at its mode's rate (60 or 120 Hz), on time:
 check anything that moves at 120 Hz too. Every kit app's `{"frames":true}`
@@ -10349,6 +10467,14 @@ monitor on one connector only, the last where its EDID named it. If its
 EDID comes on another connector while a display is only taken for it,
 that display goes by its connector again and keeps its windows
 (`monitor_confirmed`).
+
+Two DRM cards can each have a connector called `DP-1`. The first keeps
+`DP-1`. The other gets its card number in the output name, for example
+`DP-1-card2`. The monitors file remembers the first card for this login,
+so unplugging a display or reloading app_server leaves the names alone.
+For EDID and backlight lookups, use the card and the kernel connector
+name (`card2-DP-1` in sysfs).
+
 A monitor that takes its picture in tiles (a 5K or 6K display over two
 DisplayPort streams: Apple's Studio Display, LG's UltraFine 5K) is a
 connector per tile, each with the kernel's `TILE` property; most offer
@@ -10487,6 +10613,13 @@ would be sent, not the sRGB picture a screenshot is) and checked against
 what's computed: greys kept and sRGB's blue as P3's numbers in Accurate
 SDR; in HDR, sRGB's grey at its light against SDR's 203 cd/m², PQ's 100
 cd/m² as it is, nothing above SDR's white.
+An `as_shown` request reads the next frame, including on a mirror.
+The mirror measures windows at the source's scale, fits them to its
+own screen and encodes the result in its own colours. Only the source
+sends frame callbacks, presentation feedback and `Painted` events.
+The request returns an error if the display disconnects or can't draw
+that frame. The renderer retries a failed HDR buffer allocation on the
+next frame.
 On the machine, `tools/dev/panel-hdr-check` checks a built-in panel's
 HDR as the panel itself has it (in the person's session, with their
 agreement; sudo for the AUX channel): its HDR registers (DPCD
@@ -14703,6 +14836,29 @@ each new heading a translation in every catalog under `data/words`.
 Settings refer to shortcuts by ID, so moving a shortcut to another
 group preserves its keys.
 
+**Kept keys.** `shortcuts::refuse_keys` says why a shortcut of the
+desktop's or an app's can't have the keys typed for it, as a `Refusal`
+that Preferences puts into words under the list. It keeps the keys of
+Olo Rescue, the emergency quit (Ctrl+Alt+Backspace), a switch to a text
+console (Ctrl+Alt+F1 to F12), Release keyboard capture and, for the
+desktop's shortcuts, those that type a character alone or with Shift. A
+shortcut may still have any chord that comes with a desktop shortcut on
+the profile's platform, so every default can be recorded again: ⌃⌥⌫ is
+"Back to its own size" on a Mac profile. Release keyboard capture always
+has one chord. `shortcuts::release_keys` gives it the platform's where
+the settings leave it none, a group of two or keys that would be missed
+while the keyboard is captured. A key written by its place counts as the
+key it is (`Key4211` is volume up). Preferences refuses to put Release on
+one of `HARDWARE_KEYS`. Play/Pause can be recorded there while Olo
+follows no player.
+
+`shortcuts::FIXED` lists the keys that no setting changes, today Olo
+Rescue's (`rescue::chord`), under the group they are read with. The
+sheet and Preferences show each after the group's shortcuts with "Can’t
+be changed" beside its name. Preferences lets a fixed row be selected
+and found, and answers Return on it with the reason. The palette leaves
+Olo Rescue and Release keyboard capture out of its commands.
+
 **Command shortcuts** start programs from Preferences ▸ Keyboard ▸
 Shortcuts. Choose Add Command…, enter a name and program, then record
 the keys. Add a Second Key makes a group. Click a row under Commands
@@ -14724,19 +14880,21 @@ the child. `session_env` passes the session's paths, locale, bus,
 `OLO_SCREEN`, browser profile (`CHROME_CONFIG_HOME`) and sound
 route (`PULSE_SERVER`), including mute.
 
-`shortcuts::refuse_command_keys` reserves Lock, Palette and Activity
-Monitor in the current profile. It also protects Escape, modifiers
+`shortcuts::refuse_command_keys` reserves Lock, Palette, Activity
+Monitor and Release keyboard capture in the current profile. A command
+that had Release's keys before Olo had that shortcut still works until
+a window captures the keyboard. It also protects Escape, modifiers
 alone, Rescue, emergency quit (Ctrl+Alt+Backspace) and text consoles
 (Ctrl+Alt+F1 to F12). Start with Ctrl, Alt or Cmd, or use F1 to F24,
 Print or a spare launch key. Right Alt stays available for typing.
 The second key must leave protected shortcuts and their prefixes free,
-both with the first key's modifiers held and with them released. One of
-those three shortcuts that lost its keys to another of them reserves
-nothing. `bindings_with` checks again when the profile changes.
+both with the first key's modifiers held and with them released. Lock,
+Palette or Activity Monitor reserves nothing once it has lost its keys to
+another of them. `bindings_with` checks again when the profile changes.
 
 `commands_live` prevents a command from starting while the screen is
 locked, during Rescue, while a layer or popup takes the keyboard or
-while the focused window inhibits shortcuts. Changes to focus, grabs
+while the focused window has captured it. Changes to focus, grabs
 or bindings can cancel a pending group. The login session
 (`olo-session --greeter`, which sets `OLO_GREETER`) skips commands.
 Synthetic input can trigger commands under the same rules.
@@ -15707,9 +15865,9 @@ put back in reach whatever happened meanwhile (`reachable`). A display
 moved in Preferences leaves the others where they are (`keep_neighbours`
 pins them). `place` (agents) puts a window where asked but in reach: its
 top edge on a display, enough of it to take hold of (`into_reach`).
-`refit` leaves a window alone when it fits and is in reach (`in_reach`:
-the top of its tab or frame inside the area, at least 48 px of it
-across), even hanging off an edge, as people leave windows.
+`refit` leaves a window alone when it fits and is in reach (`in_reach`),
+even if it hangs off an edge. Both keep 48 points across the top and
+one tab height visible, or as much as the window and usable area allow.
 
 Next Tab and Previous Tab (⌃⇥ and ⌃⇧⇥ by default) usually go to the
 app. The keymap types Ctrl+Tab or Ctrl+Shift+Tab into the focused window
@@ -17318,8 +17476,8 @@ then asks logind to suspend (`sleep_minutes`). Caffeinated mode
 zwp_idle_inhibit inhibitor, and IPC connections that asked
 `Request::KeepAwake` (for as long as they stay open: olo-portal holds one
 for each app's wake lock, through the Inhibit portal or
-`org.freedesktop.ScreenSaver`, `apps/portal/src/inhibit.rs`, released
-when the app lets go or leaves the bus) count as activity. A `KeepAwake`
+`org.freedesktop.ScreenSaver`, `apps/portal/src/inhibit.rs`, "Wake
+locks" under "Screen sharing" below) count as activity. A `KeepAwake`
 with `sleep_only` holds off only the sleep: the displays dim, turn off
 and lock on their own timers, and nothing lights them as it comes.
 Sleep then counts from the later of the last input and the last tick
@@ -19994,7 +20152,8 @@ certificate would change the fingerprint every device saved.
   lockout, doesn't. pam_faillock's lockout is told by its message before
   the prompt (“The account is locked due to 3 failed logins.”, looked up
   in PAM's own catalog, so in whatever language it speaks), as the
-  password module then refuses the right password too. A lockout
+  password module then refuses the right password too. The login screen
+  goes by the same message. A lockout
   configured `silent` (as Fedora's authselect sets up `with-faillock`)
   says nothing, can't be told from a wrong password, and counts.
   olo-lock reads Remote Desktop's files on a thread of its own, never
@@ -20974,9 +21133,15 @@ becomes a `screenshot::Shot` for one output, which every backend takes
 with that output's next frame (`screenshot::take`): the screen via
 `render::capture`, or the window alone over transparency via
 `render::offscreen` (its tab and border with `border`, keeping the tab's
-shape, or only the client's area). A thread then draws the pointer in
-(the cursor it is showing, from `cursor.rs`), unpremultiplies, encodes and
-writes `NAME.part` and renames it, so readers never see half a file.
+shape, or only the client's area). Headless looks up the current displays
+for each batch, including `REMOTE-1` while a device is connected.
+A mirror shows its source's workspace. If it scales the picture, the
+renderer fits the pointer along with the windows. Otherwise the save
+thread draws the pointer from `cursor.rs`. It then unpremultiplies and
+encodes the picture. Each ordinary screenshot gets its own private file beside
+the destination. The worker renames it into place once the write
+finishes. If two requests use the same destination, the last rename
+wins. A failed write or rename removes that request's temporary file.
 A raw RGBA file is its two dimensions, then the picture as app_server
 already has it. Putting both in one buffer first took a second copy of
 the screen (56 MiB at 5120 × 2880).
@@ -20990,7 +21155,6 @@ and unlinks the worker's staging file or the finished picture. A late
 writer cannot recreate either name. A write or rename error also
 triggers cleanup. If an unlink fails for any reason except a missing
 file, app_server logs the error kind. A file can remain in that case.
-Other shots go straight into `NAME.part`.
 Window shots are refused while the screen is locked. The picture's
 target texture is kept for the next shot of its size in its GL context
 (`render::kept_target`), and smithay's GLES renderer keeps the last
@@ -21370,8 +21534,10 @@ Screens' Export Video uses too).
   comes out, 440 then 880). A GIF is made of the edited video
   (`gif::from_mp4_into`), read back through the descriptor that wrote
   it, never by its name. On the caller's worker, `progress` told 0 to 1,
-  `cancel` checked between any two pictures (SIGINT or SIGTERM for the
-  command), written as a hidden part of its own and put in place when
+  `cancel` checked between any two pictures (for the command: SIGINT,
+  SIGTERM or SIGHUP, also while it waits for somebody to read its
+  `--progress` lines, or nobody having them open any more, where it exits
+  with 141), written as a hidden part of its own and put in place when
   whole, only while its name still holds the file written: another
   file put there meanwhile fails the export, and stays. The part's
   folder is held open (`O_PATH`, so one that can be written but not
@@ -21381,12 +21547,29 @@ Screens' Export Video uses too).
   destination is split into folder and name at its last `/` as spelled,
   not as `Path` tidies it: one ending in `/`, `/.` or `..`, or empty,
   names no file and is refused (EISDIR) before anything is made, so
-  `--to Trip.mp4/` never replaces Trip.mp4. The recording is opened
+  `--to Trip.mp4/` never replaces Trip.mp4. So is a folder at the name,
+  a link to a folder, and a link that can't be followed. An export over
+  a file keeps that file's ordinary permissions (`rwx`, no special
+  bits), but doesn't copy an ACL. The part is `0600` while it is written
+  and gets them just before it is put in place. They are read again
+  then, so a file made private meanwhile stays private. The checks for a
+  cancel, the part's name and its folder come before that, so a part
+  that fails one isn't opened to others. They are made again after it,
+  as its sync can take a while. If the old file's permissions
+  change after each of three syncs, the export fails (EAGAIN). Where the
+  name is a link, the export replaces the link and takes the permissions
+  of the file it leads to, as the Viewer's saves do (`Entry::mode`). A
+  new file, or one over a link to nothing, is as open as any other new
+  file there. A GIF's video is always `0600`. A filesystem that ignores
+  mode bits, such as a FAT or CIFS mount with fixed permissions, can't
+  keep the part or that video private. The recording is opened
   once (`O_NONBLOCK`, a regular file or refused) and every pass reads
   it through that descriptor, so another file renamed over it
   meanwhile gives the export none of its pictures, sound or marks. A
   cancel that comes once the making is done (the last picture told,
-  the file syncing, a GIF's last step) still puts nothing in place. A
+  the file syncing, a GIF's last step) still puts nothing in place.
+  With no `--to`, `--export` writes "NAME (edited).mp4" beside its video,
+  or "NAME (edited) (2).mp4" if there is one, so an earlier edit stays. A
   3 s 1280 × 800 recording cut, cropped and made 320 wide: 2.6 s, most
   of it NVENC waking.
 - **Trimming** (`olo_video::trim`; the Viewer's Edit ▸ Trim…, ⌘T;
@@ -21403,11 +21586,25 @@ Screens' Export Video uses too).
   Viewer the player's timeline gets a handle at each end of what's kept
   (`PreviewView::set_trimming`; what's cut dimmed; dragging one shows
   the picture there; its two handles are what agents see of the bar
-  then), Cancel and Trim over the picture; Trim writes "NAME
-  (trimmed).mp4" beside it on a worker and shows it.
+  then), with Cancel and Trim over the picture. Viewer writes a copy
+  beside the source on a worker and opens the file it saved. Like
+  `olo-screenshot --trim` without `--to`, it tries "NAME (trimmed).mp4",
+  then "NAME (trimmed) (2).mp4" through "NAME (trimmed) (999).mp4".
+  `trim_into` writes through the open file descriptor. Viewer asks for
+  mode `0600` for a Trim draft and `0666` for an Export draft. The umask
+  applies to both. `Draft::seal(None)` and `Entry::put_new_first` keep
+  those permissions and leave existing names alone. Edit ▸ Cancel Trimming
+  also works during the copy. If the trim fails or stops, Viewer removes
+  the hidden name only if it still refers to the draft. `olo-screenshot
+  --trim` and `--gif` remove theirs when SIGINT, SIGTERM or SIGHUP stops
+  them, and one that comes after the last picture still puts nothing in
+  place. They and `--export` open their video once, without waiting, and
+  refuse what is no regular file before they make anything: a pipe that
+  nobody wrote to held them through all three signals.
 - **GIFs** (`olo_video::gif`): `--as-gif` (or the settings' `gif`,
   Record… ▸ Save as GIF, which dims the sound ticks) makes the recording
-  a GIF when it's done, the MP4 gone; `olo-screenshot --gif VIDEO
+  a GIF when it's done. The MP4 is kept only if the GIF can't be made or
+  can't be put in its place, at the next free name; `olo-screenshot --gif VIDEO
   [--to PATH] [--fps N] [--width N]` makes any of Olo's recordings one.
   The video decoded by OpenH264 in two passes: the first trains one
   palette for the whole GIF (NeuQuant, 255 colours and a transparent
@@ -21558,15 +21755,26 @@ Screens' Export Video uses too).
 - **Ends** on `olo-screenshot --stop` (SIGTERM to the recorder, which
   finishes the file; `--stop` waits for the recording's file in the
   runtime folder to go, which the recorder removes once what it made is
-  whole, a GIF from it too, by inotify, or for the recorder to end,
+  in its place, a GIF from it too, by inotify, or for the recorder to end,
   whichever comes first: one started by the shortcut lives on a while
   after to say where its file went, and `--stop` used to wait 30 s for
-  it; now 0.13 s; then it prints the path), `--seconds N`, SIGINT, or the window closing. Written as
-  `.mp4.part` until whole, then into the Videos folder as "Screen
-  Recording 2026-11-04 at 18.30.05.mp4" (or `--to PATH`); it prints what
+  it; now 0.13 s; then it prints the path), `--seconds N` (more than 0, at
+  most a year), SIGINT, SIGHUP (its terminal closed; under `nohup` it goes
+  on), or the window closing. It is written as `.olo-recording-PID-N.part`
+  in the folder it goes to. Once whole it is put in the Videos folder as
+  "Screen Recording 2026-11-04 at 18.30.05.mp4", or as "… (2).mp4" if
+  another file
+  has that name by then. With `--to PATH` it goes to PATH. If a file is
+  there, the video replaces it and takes its permissions, and until then
+  only its owner can read the part. A relative PATH is made absolute when
+  the recording starts, because `--stop`, `--discard` and `--restart` may
+  be run in another folder. The recorder keeps that folder open and makes,
+  places and removes its files through it (`Place`, `Unfinished`), so a
+  folder renamed meanwhile still gets the recording, and `--stop` prints
+  its new path. It prints what
   it made as JSON (`path`, `seconds`, `frames`, `width`, `height`). One
   recording at a time on each display: what's going is in
-  `$XDG_RUNTIME_DIR/olo-recording-<display>.json`
+  `$XDG_RUNTIME_DIR/olo-state/recording-<display>.json`
   (`olo-screenshot --recording` says it), so an Agent Screen's and the
   person's don't meet. ("Display" there is the Wayland display, the
   session.) **Which monitor**: `--display NAME`, else **the one the
@@ -21580,6 +21788,49 @@ Screens' Export Video uses too).
   the laptop's own panel, and the controls, naming none, went to the
   main display: started on an external main display, the bar showed
   there and the laptop's panel was recorded. Ben, 2026-11-17.)
+- **Which recorder, and which file** (`recording.rs`, `current`): a
+  recorder that is killed leaves its status, and another process may get
+  its number. So the status says when the recorder started
+  (`Going::start`), and `--stop`, `--pause`, `--resume`, `--mark`,
+  `--discard` and `--restart` hold that process
+  (`olo_system::process::Id::hold`) and signal it through the pidfd. A
+  status with no start was written by an Olo from before this. The process
+  with its number is then taken for the recorder only if it has the
+  display's lock file open (the same device and inode in `/proc/PID/fd`),
+  and a relative path in the status is read from that process's own
+  folder. The name in the status is the one that was asked for, and
+  another file may have it by the end. So before its status goes, the
+  recorder adds a receipt to `recording-<display>.made` that names it and
+  says where its file went, or that it was discarded. The file keeps the
+  last 16 receipts, because another recording may begin before the command
+  that ended this one reads it. `--stop` prints the path from the receipt.
+  `--discard` and `--restart` report a discard only when the receipt says
+  so, and the recorder writes that only once it has seen its file gone (one
+  moved to another folder is not). No command deletes a recording by its
+  name. If the recording
+  can't be put at `--to` (a folder has taken the name, say), or its GIF
+  can't be made, the recorder keeps the video at the next free name and
+  the receipt says which. A recorder from before this writes no receipt,
+  and it replaces the file at `--to` before it looks for a discard and
+  deletes it. So `--discard` and `--restart` refuse to end that recorder
+  while a file is there, and they fail if it ended without taking the
+  flag away: it may have kept the recording.
+- **What a command line asks for** (`args.rs`): every option is read once,
+  from the left, with what it is given, so a word that one option is given
+  is never taken for another option. `--caption` and `--mark` take the next
+  word whatever it says. They, `--region`, `--window`, `--camera` and
+  `--controls` can go without one (a recording needs the ID of its window).
+  Every other option that needs a value is refused without it, and a word
+  that begins with `--` is not a value (a file of that name is `./--name`).
+  A line asks for one thing: two commands on it are refused, except
+  `--region` beside `--record`, `--toggle-record` or `--silent`. Everything
+  that a recording is asked for with (`Asked` in `recording.rs`: its window
+  or region, length, encoder, codec, sound, pointer and file) is read before
+  `--toggle-record` looks for a recording to end. All of these refusals exit
+  with 2 before anything is done: `--gif --stop`, `--mark TITLE
+  --toggle-record` and `--toggle-record --window bogus` used to stop the
+  recording that was going. `--to` names a folder if it ends in `/`, `/.`
+  or `/..`, as it is spelled, and is refused.
 - **A region's shape and size** (`region.rs`, the screenshot's region
   picker too): a bar at the top of each screen while it's picked, as
   CleanShot X's: Free, 16:9, 4:3, 1:1 (keys 1 to 4; ⇧ makes a free drag
@@ -21612,8 +21863,11 @@ Screens' Export Video uses too).
   notification ("Screen recording saved", its name, length and size)
   with Show in Tracker, the file selected in its folder.
 - **The controls on the screen** (`controls.rs`, `olo-screenshot
-  --controls`, which `--toggle-record` starts beside the recorder, and
-  reaps): a bar at the top of the screen, as CleanShot X's, with the
+  --controls PID@START`, which the recorder that `--toggle-record` became
+  starts once its status is written, naming itself, and reaps: a second
+  press of the shortcut that is refused, or a region still being dragged
+  out, has none, and controls that come up after that recorder has ended
+  show nothing): a bar at the top of the screen, as CleanShot X's, with the
   record light, how long it has recorded (pauses left out: the
   recording's file carries its clock, `recorded_ms` as of `as_of`), and
   Pause (Resume), Mark, Restart, Discard and Stop; while one is being
@@ -21625,13 +21879,33 @@ Screens' Export Video uses too).
   screen, never in the video. A floating bar with room round it for its
   shadow (so its parts sit tool-bar tight in it); never takes the
   keyboard. It follows the recording's file (watched; its clock ticks on
-  the second while it records, not at all while paused) and goes when
-  the recording does. Discard (`olo-screenshot --discard`: a flag beside
-  the recording's file, then SIGTERM; the recorder deletes what it made
-  and says nothing) and Restart (`--restart`: discarded, then the
+  the second while it records, not at all while paused), reading it again
+  once the watch is on, and goes when that recording does; the next one has
+  controls of its own. Each action is told which recorder it is for
+  (`one_going`) and does nothing to another: a Restart clicked as a
+  recording ended used to discard one that had begun since. An action that
+  fails before the recorder was asked to end gives the buttons back. After
+  that they stay away however long the recorder takes, since a second Stop
+  would cancel the GIF it is making. Why an action failed goes to the
+  recorder's standard error. Discard (`olo-screenshot --discard`: a flag
+  beside the recording's file that names the recorder, then SIGTERM; the
+  recorder
+  looks for it before it puts the video in its place, so a file that
+  `--to` was to replace stays, and it says nothing; the flag is written
+  whole or not at all, since an empty one, from an older `--discard`, is
+  for any recorder, and the next one clears it) and Restart (`--restart`: discarded, then the
   recorder's own arguments started again, kept in the recording's file
   as `args`, a region that was dragged out given as `--region X,Y,W,H
-  --display NAME` so it isn't asked for again). Checked headless at 1×,
+  --display NAME` so it isn't asked for again, and `--only-start` first: a
+  `--toggle-record` with that never stops a recording, so one that began
+  meanwhile goes on and `--restart` fails). A recording whose `args` don't
+  say how to start it again is left to go on. `--restart` prints `restarted`
+  once the new recording's status is there, or its receipt if it is done by
+  then, and fails if the new recorder ended with neither. The new recorder's
+  standard error is the journal, so a program that reads `--restart` through
+  a pipe isn't kept waiting. The controls' Restart runs in their own
+  process, which
+  stays until it is done. Checked headless at 1×,
   1.5× and 2×, light and dark (`tsession review --all`: nothing found);
   each button clicked; a frame of the video decoded where the bar was
   shows the wallpaper.
@@ -22262,6 +22536,27 @@ its request, for the app's Cancel and for holding an upgrade off.
   only the reply object until the caller closes it, reuses the path
   or disconnects. Olo keeps at most 64 replies for up to 25 seconds.
   The private bus test in `session_tests.rs` exercises both sequences.
+- **Wake locks** (`inhibit.rs`). A hold is recorded with the
+  connection that asked before olo-portal asks app_server for it. It
+  ends when the caller lets go or leaves the bus, also while
+  app_server is answering. For the Inhibit portal the caller is
+  xdg-desktop-portal, so its holds end if it stops. After recording a
+  hold, olo-portal asks the bus whether the caller is still there,
+  because the signal that it left can come first. A hold has 10 s from
+  the call to be granted, less than the 25 s a D-Bus caller waits. That
+  includes the wait for one of the worker threads, which calls that wait
+  for a person can keep busy. A worker doesn't ask app_server for a hold
+  that has ended or is too late, because asking lights a sleeping
+  display.
+  A request's `Close` can come right behind its `Inhibit`. zbus runs
+  each call as a task of its own and could look for the request before
+  `Inhibit` had exported it. The interface therefore has
+  `spawn = false`, which handles its calls in order. Its methods must
+  not wait for app_server, for files or for a reply from the bus. So
+  `Inhibit` replies once the request exists, and app_server gets the
+  hold shortly after.
+  `a_wake_lock_ends_with_its_request_and_its_caller` covers these
+  cases on a private bus.
 - **The picker** (`picker.rs`): a fixed dialog over the asking
   window: who asks (from the app id; "An app" when the
   portal can't tell, as for unsandboxed apps), the screens and the
@@ -24391,10 +24686,21 @@ display or a window, not yet a workspace).
   kind (an Apple TV, a Mac, a speaker, a television, by its model),
   where it is, AirPlay's feature bits and status flags, and what they
   mean here (`plays_video`, `shows_screens`, `plays_sound`,
-  `asks_to_pair`).
+  `asks_to_pair`, `older`).
+- **An older AirPlay** (`Receiver::older`): a receiver that announces
+  none of AirPlay 2's features (an Apple TV of the third generation, an
+  app that says it is one) pairs another way, and never answers the
+  pairing here. AirScreen on a phone is one: it shows a code once it's
+  asked with a session id, and HomeKit's first message gets no answer
+  from it with or without one. So it's listed and called that, and
+  neither `olo-airplay pair` nor Preferences asks it. One that
+  announces no features, or features that can't all be read, may have
+  AirPlay 2 and is still asked. pyatv pairs with these its "legacy"
+  way; a live screen on one would still want FairPlay.
 - `olo-airplay list [--json] [--wait SECONDS]` prints them, for people
-  and agents, with "paired" beside the ones paired with and "pairs
-  first" beside the ones that ask. It prints and ends: no window.
+  and agents, with "paired" beside the ones paired with, "pairs first"
+  beside the ones that ask, and an older AirPlay said to be one. It
+  prints and ends: no window.
 - **Pairing** (`pairing`) is AirPlay 2's, which is HomeKit's. Once,
   with the code the receiver shows on its screen (`Setup::begin` asks
   it to show one, `finish(code, name)` proves the code both ways by
@@ -24410,7 +24716,7 @@ display or a window, not yet a workspace).
   it without a socket. The messages are TLV8 (`tlv8`). What an error
   is says what to tell the person (`Error`: the wrong code, asked to
   wait, refused, *not the receiver that was paired with*, forgotten by
-  it, not reached).
+  it, not reached, reached and silent).
 - **What's kept** (`kept`): `airplay/pairings.json` in Olo's state
   folder, mode 0600 in a folder of mode 0700, written whole or not at
   all: each receiver's id, its name when paired with and its
@@ -24769,7 +25075,9 @@ pairings) and `PULSE_SERVER` (`olo-fakesound`'s, whose monitor is a
 environment to the whole session, so a session started with them has
 its Deskbar, its window menus and what they start keep to the test's
 receivers and folders; `tsession run` gives a program only what's
-said on its line. No test asks the network it happens to be on, and
+said on its line. In `OLO_AIRPLAY_RECEIVERS` the features a receiver
+announces can follow its address: `Den=127.0.0.1:7001 0x5A7FFFF7,0xE`
+is an older AirPlay. No test asks the network it happens to be on, and
 nothing is ever sent to a real receiver by a test: pairing with one
 and playing to one are the person's to do, at the receiver. Cast has
 been tried by hand with AirScreen on a phone: a film from the web
@@ -37147,7 +37455,22 @@ point and a half toward the card's edge, on its inner margin
 (`inbox_mark_place`: "<" is narrow), every foot tip centred on its
 button, inside the bar and under the stack's peek (`inbox_tip_anchor`),
 Clear All's in sentence case as the others are (`inbox_clear_all_tip`).
-An application dragged out is a link to its
+An application's row or button can be dragged to another place in its
+list (`BarView::app_moved`): the row stays lit, a 2 pt line in the accent
+shows where it will go (`drop_among`), and the release puts it there
+without counting as a click. It stays among the applications of the
+workspace it was pressed under, or of Background, and no window moves.
+Let go beside its own place, it changes no order (`AppDrop::own`).
+Every workspace and display shares one order (`Deskbar::order`), so an
+application moved on one moves on all. The order is kept through a reload
+or an upgrade, and for `GONE_KEEP` after an application quits; a new login
+starts in launch order. Escape puts the application back. No tip or
+widget's card opens under an application being dragged
+(`BarView::dragging`). An agent sends
+`{"invoke":"place-app:APP:BEFORE"}` with two app ids, or an empty BEFORE
+for the end of the list. Deskbar refuses an app that has quit, and a
+request it can read two ways. Dragged more than `DRAG_OUT` past the bar's edge,
+an application becomes a link to its
 program (`olo_kit::dnd`, its icon and name under the pointer); files
 dropped on one open with it, its row lit as they come over it. A
 click on a running application's row with ⌘ held (Super on a Mac's
@@ -37420,7 +37743,7 @@ edge. The roster from #89 still lets people find apps they left running.
   many open apps as will fit before giving the menu its full label.
   Hover over a lone app icon to see its name.
   `windowless_teams` checks all workspaces on all displays before
-  listing an app, once, in launch order. Choose Mail to open its
+  listing an app, once, in Deskbar's order. Choose Mail to open its
   window. Close the last window and Mail returns to Background.
   Removing the widget leaves every app running.
 - **Upgrades.** The widget uses `DeskbarSettings::running_group`.
@@ -38141,8 +38464,15 @@ on_event)` (a window from `build` on every output, each on a looper of
 its own, and on any added while locked; `on_event`, on the app's
 looper, hears `Locked` once, `Outputs` when the windows covering
 outputs changed, `Finished` if refused, each with those windows) and
-`olo_kit::unlock_session()` (app_server has been told by the time it
-returns; then quit). The lock itself (who is asked, what was answered)
+`olo_kit::unlock_session()` (it tells app_server before it returns, so
+the locker can quit). Each lock window takes the output's arrival number
+from `display_arrivals`. Unplugging and plugging a display back in gives
+it a new number even while its old window is closing. Older servers can
+give two outputs the same name. Both still get a lock window, and if
+that name gets the password box, both show it because either can have
+the keyboard.
+
+The lock itself (who is asked, what was answered)
 is kept on the app's looper, apart from any window: each screen is told
 what to show (`ScreenMsg::Shown`) and says what was typed through
 `olo_kit::proxy()`. The panel with the password box goes on the main
@@ -38163,8 +38493,13 @@ keys": a key left plugged in mustn't open a computer someone found).
 
 When PAM refuses a check, `olo_system::auth` keeps only messages from
 the stage that refused it. An explicit error takes precedence. Otherwise
-the lock screen shows notices such as a retry time below its own
-refusal. It keeps the beginning and end of long messages so the field
+the lock screen says “Incorrect password” for a wrong password, which
+alone shakes the panel, with any notices given before the password under
+it. It says “Can’t unlock” for any other refusal, with pam_faillock's
+notices under it where the account is locked, and else PAM's own reason.
+A banner shown first (“Touch your device”) is never given as the reason.
+The note keeps the beginning and end of long messages
+(`olo_kit::PanelNote`) so the field
 stays put and the retry time stays visible. The first password prompt
 ends notice collection, even if the account check follows. A successful
 check discards all messages. For Approve Without Asking, Deskbar
@@ -38225,9 +38560,12 @@ In Rescue:
   each display's saved scale, rotation, mode, place, mirroring and
   colours, so Preferences ▸ Display shows what broke), and
   `SetSettings` and `ConfigureOutput` change them, saved at once, applied
-  as Rescue ends (`AnvilState::told_settings`, `settings_changed`). So
-  agents and tools reading `Outputs` in Rescue get the saved scale, not
-  the safe one on screen (tsession's crops are then off).
+  as Rescue ends (`AnvilState::told_settings`, `settings_changed`).
+  If the display rejects a new mode on exit, app_server keeps the
+  previous choice and tries to restore it. Battery Saver caps the
+  restored panel mode. The lock screen gets the final display size.
+  During Rescue, `Outputs` reports the saved scale, so
+  tsession's crops can be off when the safe scale differs.
 * **olo-rescue** (apps/rescue) covers each display with a layer surface:
   on the main one, Rescue itself, on the others "Rescue is on …" and
   Show Rescue Here (only Rescue's takes the keyboard, and app_server
@@ -38240,15 +38578,23 @@ In Rescue:
   the wheel and ⇧Page Up/Down for the scrollback; selection by the
   pointer; deliberately apart from Terminal, no olo-termd or saved
   windows), the person's processes (busiest first, read on a thread
-  every two seconds while it's up; End and Force End), Preferences'
-  panels (`olo_xdg::apps::PREFERENCE_PANELS`; what's changed applies as
+  every two seconds while it's up; End and Force End act on the chosen
+  process's `olo_system::process::Id`, and once it has quit nothing is
+  chosen), Preferences' panels
+  (`olo_xdg::apps::PREFERENCE_PANELS`; what's changed applies as
   Rescue ends), Reset Display Settings… (every display Olo's own again,
   brightness kept), Start Over (`olo-session reload`: Rescue stays on),
-  Log Out… and Restart…, and Leave Rescue.
+  Log Out… and Restart…, and Leave Rescue. While an app may capture the
+  keyboard, a strip under the heading names it and has End Keyboard
+  Capture ("Keyboard capture", below).
 
-Pressed in Rescue, the keys bring olo-rescue back if it had gone. While
-locked they change the displays (a lock screen must be seen to be
-unlocked) and olo-rescue comes once the screen is unlocked: Rescue is
+Pressed in Rescue, the keys bring olo-rescue back if it had gone. The one
+that Rescue ends as it is left can take seconds to go on a busy computer.
+Where Rescue is entered again by then, the next one starts as app_server
+hears from its pidfd that the first has ended
+(`AnvilState::rescue_app_ended`). One that crashes waits for the keys, so
+that it can't start over and over. While locked they change the displays
+(a lock screen must be seen to be unlocked) and olo-rescue comes once the screen is unlocked: Rescue is
 no way past the lock. Leaving (`Request::Rescue { on: false }`, Leave
 Rescue) brings the person's settings back, each display's mode,
 colours and VRR, and what was opened in Rescue onto the workspace its
@@ -38264,6 +38610,109 @@ its shell taking the keyboard at once, each display's scale (2×, 1×,
 1.5×) and the layout review on each, Leave Rescue clicked (the window
 and the saved scale back), the keys while locked, and a restart in
 place.
+
+## Keyboard capture (app_server keyboard_capture.rs, `olo_protocol::keyboard_capture`, olo-palette capture.rs)
+
+A virtual machine, a remote desktop's viewer or a game can ask for every
+key while its window is in front, Olo's shortcuts too. It asks with
+Wayland's `zwp_keyboard_shortcuts_inhibit_manager_v1`; a kit program does
+with `WindowCx::set_keyboard_capture`. Until 2026-12-25 every program
+that asked got the keys at once and nobody was told. Now the person
+decides, and has two shortcuts that always work: Release keyboard capture
+(⌃⌥⌘ Esc, theirs to change) and Olo Rescue.
+
+**The question.** The first time a window whose program asks has the
+keyboard, app_server starts `olo-palette --keyboard-capture` over it (the
+dialog is a child of the window by xdg-foreign, so it moves and hides
+with it). The dialog's standard input is a socket: a `Question` comes on
+it, again when the keys, the language or the app's name change, and one
+`Answer` goes back. A dialog that ends without an answer means no. The
+dialog stays about the window it opened over, whichever of the program's
+windows comes in front meanwhile. If that window closes, the dialog is
+put away and an answer from it counts for nothing, and the program is
+asked about again over its next window. Someone may be typing as the dialog opens, so
+Return and Escape answer Don't Allow wherever the keyboard is, and a key
+held since before the dialog had the keyboard does nothing in it. Allow
+takes a click, or Tab and Space.
+
+**One question for each run.** The answer is kept by the process (its id
+and start time) until that process ends, which a pidfd tells. SDL
+destroys its inhibitor each time its window loses the keyboard and makes
+a new one as it gets it back. The dialog takes the keyboard, so an answer
+that lasted only as long as the inhibitor would ask without end. Nothing
+is written to the settings. Yes and no go with the handover when
+app_server is started again in place, and count again only if the
+process's first window in front still has the same app id. After a crash
+the person is asked again.
+
+**While a window has the keyboard** (`State::Captured`), `keymap` passes
+each key on as it is pressed, without the profile's changes: ⌘C arrives
+as Super and C, and Caps Lock that is another Control stays one. Only
+Release and Rescue are taken. Super with a mouse button goes to the
+window as well. Three things stay Olo's:
+
+- the computer's own keys for volume, brightness, muting, playback,
+  airplane mode, the camera and Do Not Disturb (`power::media_key`; the
+  keys are `shortcuts::HARDWARE_KEYS`, and Release can't be on one, since
+  the media key would answer first); a key that opens a program goes to
+  the window;
+- Ctrl+Alt+F1 to F12, the switch to a text console, on a seat;
+- anything of Olo's in front (the lock screen, Rescue, the overview,
+  keyboard hints, a layer that takes keys, a menu), which pauses capture.
+
+Keys that were held as capture begins or ends are let go of for the
+window that saw them pressed, so a guest is never left with Ctrl down.
+
+**What the program is told.** `active` goes to the inhibitor of the
+window that captures, and to no other of the program's. `inactive` goes
+to them when capture ends (Release, End Keyboard Capture, the tab menu)
+and when the overview or keyboard hints read the keys while the window
+keeps the keyboard. A window that only loses the keyboard is sent
+nothing, as the protocol says: its `wl_keyboard.leave` tells it. So a
+window has the keys while it was last told `active` and has the keyboard,
+and the kit's `captures_keyboard` and `View::keyboard_captured` ask for
+both. When app_server goes away, or the window moves to an Agent Screen or
+back, olo-wlproxy sends `inactive` for it: the app_server that has the
+window next says `active` again where the keys are the window's, and says
+nothing where the person refuses.
+
+**Taking it back.** Release frees the keyboard at once, until the person
+goes to another window and comes back. Capture ends for that run with End
+Keyboard Capture in Olo Rescue, with Keyboard Capture in the window's tab
+menu, or when the app is quit. The tab menu shows Keyboard Capture only
+where the program has asked, and allows it again too. A notice says
+`Keyboard captured`, with the keys that release it, each time a window
+gets the keyboard after it was elsewhere, and `Keyboard released` when
+Release is pressed. The kit reads a raw right Ctrl as Ctrl in a window
+that has captured the keyboard; anywhere else that key is app_server's ⌘
+(`olo_kit::right_control_held`).
+
+**Agents.** `{"type":"keyboard_capture"}` lists each program that asked
+since it started: its name, app id, pid, window title, state
+(`asking`, `captured`, `paused`, `released` or `refused`) and `has_tab`,
+whether any of its windows has an Olo tab, whose menu could allow it
+again. Olo Rescue names that menu only when every app it speaks of has
+one. `EventKind::KeyboardCapture` tells of each change, and of the end of
+the last program that asked. A name read late from a desktop entry, a
+window's title and its tab change with nothing else happening, so
+`AnvilState::tick` compares the list with the one it told last, while
+there is a program in it and somebody listens. It has to be named, and an app_server from
+before it refuses a subscription that names it, so subscribe on a
+connection of its own as Rescue does.
+`release_keyboard_capture` ends capture for every program. No request
+allows it: the answer comes only on the dialog's own socket, or from the
+tab menu (`ChooseKeyboardCapture`, private to olo-palette, spends what
+`KeyboardCaptureMenu` offered on that connection once). Input made with
+`synthetic` can press the dialog's buttons, as it can any window's.
+
+`keyboard_capture_tests.rs` drives it through app_server's own input with
+Wayland clients in the test. `apps/rescue/tests/keyboard_capture.rs` runs
+a plain Wayland client and a kit app on a private desktop, with the real
+dialog, tab menu and Olo Rescue, and in a second case kills app_server
+under the supervisor and olo-wlproxy. Two more are Olo Rescue's own:
+entered again while the first olo-rescue is held, and a chosen process
+that quits. The last runs in a PID namespace, so that End can reach only
+the test's processes.
 
 ## DiskBackup (crates/diskbackup, `olo-diskbackup`)
 
@@ -56990,9 +57439,9 @@ in it is a fixture, a demo or a painted stand-in):
   a longer one before anything runs, by its name and never its words,
   which on an older daemon's bridge line hold the person's name
   (`LINE_MOST`).
-  Measured as carried: Set Up's probe 16,835 bytes (the longest),
-  Deprovision's 4,811, Set Up's longest step 4,119 (the agents'
-  account's service, as root), a bridge's about 400 (its person on
+  Measured as carried: Set Up's probe 28,243 bytes (the longest),
+  Deprovision's 6,491, Set Up's longest step 7,079 (Token Manager's,
+  for the agents' account), a bridge's about 400 (its person on
   its input), an older daemon's bridge with a 200-character name,
   email and handle 3,214 (2,338 as written); what goes up (the daemon,
   the screen helper, the pool's program) goes on the command's input,
@@ -57084,11 +57533,49 @@ in it is a fixture, a demo or a painted stand-in):
   | `~/.ssh/authorized_keys`, Set Up's probe (the agents' account's mode) | a regular file, 1 MiB (`KEYS_MOST`; a real one is a few KB) | Set Up stops before any step: "Your SSH key can’t be added to olo-agent-armada", why, and to make it a file of keys or take it away |
   | the same, the step that adds the person's key | the same, looked at again | the step ends in the same words, having added nothing |
   | `~/.ssh`'s files, for private keys | 256 looked in (`SSH_FILES_MOST`) | the rest counted on Confirm's line of what agents can use: "N files in ~/.ssh Set Up didn’t look in" |
+  | `~/tmp`, counted for Confirm's line on removing what is unused there | 2 s (`TEMP_LIMIT`), and not at all once the days are chosen | "~/tmp holds over N files now", or no count where none was read in time |
   | `olo-armadad --version`, first on the PATH | not run: no code read its line since 48528d393 | nothing |
 
   (`a_file_of_keys_set_up_cant_read_holds_neither_the_probe_nor_the_step`,
   `ten_thousand_files_in_the_agents_ssh_hold_no_probe`,
   `the_probe_runs_no_daemon_it_finds_on_the_path`.)
+  **Set Up's look asks little, and each asking has a limit** (issue
+  #260, 2026-12-26). At a load of 200 the look ran out of its 20 s. It
+  counted `~/tmp` for up to 10 s, ran all 17 copies of Olo's helper on
+  the host (each read the whole of `olo-screen`: 5 s in all), and asked
+  each agent program its version in turn, up to 5 s each. Its 12 runs of
+  `systemctl` took little, but nothing ended one that hung. The app
+  sends the look, so an old host gets the limits too.
+
+  | Asked | Limit | Past it |
+  |---|---|---|
+  | systemd: logind, then each manager once for its units, and the agents' manager once for `DefaultLimitNOFILE` | 5 s each (`SYSTEMD_LIMIT`), the system's again as root where who signed in can't ask | the look ends: "the host’s systemctl didn’t answer in 5 s" |
+  | for the agents' own account, whether Rex runs under who signed in's manager | 5 s | Confirm doesn't name Olo Rex |
+  | `oa status --json` | 15 s (`STATUS_LIMIT`) | the look ends the same way |
+  | `elevationd sweep` | 5 s | left for the next look |
+  | the 3 newest helpers' releases, only where this app's own isn't there, with `OLO_HOST_DESKTOP` at a folder that isn't | 2 s each (`HELPER_LIMIT`) | that copy has no release |
+  | `find` in `~/tmp`, only where its days aren't chosen | 2 s (`TEMP_LIMIT`) | "over N files" and no oldest, as for any end of it but 0 |
+  | Token Manager's file (`--release`), then the one running (`ctl`) | 3 s each (`POOL_LIMIT`) | the other one's release |
+  | `oa provider inspect-programs` | 10 s (`PROGRAMS_LIMIT`) | the programs named by then |
+
+  With every part at its limit they add up to less than `PROBE_WAIT`
+  (90 s), the app's wait for a host over SSH. The shell's own work has no
+  limit, and Set Up on this computer has the parts' limits alone. A limit
+  goes inside `sudo` (`sudo -n timeout 5 …`): outside, it can't end what sudo
+  runs. A part the plan rests on fails the look when it gives no answer,
+  since "no answer" read as "no service" had Set Up offer to install one
+  that ran. The look's last line is `PROBE_END=1`; without it, and for
+  any command of Set Up's or Deprovision's that ends with no exit status
+  (`transport::ssh_exec_to_end`), the look or the step has failed. Token
+  Manager's release is the running one's: a hand-over cut off leaves its
+  link at a program that doesn't run yet, and the update is offered again.
+  The helper's step then removes the agents' account's older copies but
+  the 2 newest (`HELPERS_KEPT`) and any that runs or that a link names (a
+  hidden one too), and none where it can't list the links or what runs. In
+  login mode it removes none, for Olo Rex runs them too.
+  (`a_probe_asks_little_and_each_asking_has_a_limit_within_its_wait`,
+  `a_part_that_gives_no_answer_ends_the_look_only_where_the_plan_rests_on_it`,
+  `old_helpers_are_removed_from_the_agents_account_alone_and_none_in_use`.)
   **A terminal's SSH keys are its typist's** (Ben, 2026-12-06: "when
   ssh needs a key, ask the Olo Passwords or 1Password of the Armada
   person using that terminal"). Every terminal is the one account's,
@@ -57878,10 +58365,10 @@ in it is a fixture, a demo or a painted stand-in):
   temp clean --days N`, 0 keeping it, kept in the daemon's settings as
   `temp_clean_days`; Set Up's step "Remove files unused for 30 days from
   ~/tmp" runs it with 30, its line in the plan saying first how many
-  files are there and how old the oldest is (one `find` of 10 s at most,
-  "over N" where it was cut), on a new host (the agents' account not made
-  yet: nothing of a person's there) and on an update, where nobody has
-  chosen yet; where the probe can't enter the account's home without
+  files are there and how old the oldest is (one `find` of 2 s at most;
+  where it was cut, or couldn't read a folder, "over N" and no oldest),
+  on a new host (the agents' account not made yet: nothing of a person's
+  there) and on an update, where nobody has chosen yet; where the probe can't enter the account's home without
   sudo, no step, and the Confirm page says so). The
   walk never follows a link (a link itself goes), never enters a mount
   (as prune doesn't), leaves sockets, pipes and devices, a running

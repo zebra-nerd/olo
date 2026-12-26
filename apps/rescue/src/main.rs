@@ -8,7 +8,8 @@
 //!
 //! It covers each display with a layer surface of its own (under the
 //! windows, so what it opens, Preferences, shows over it): on the main
-//! one (the built-in display, else the first), the terminal, the
+//! one (the built-in display, else the first), who may capture the
+//! keyboard and End Keyboard Capture (`capture`), the terminal, the
 //! processes to end, Preferences' panels, the displays' settings put
 //! back to Olo's, and Leave Rescue; on the others, where it is and Show
 //! Rescue Here.
@@ -18,8 +19,12 @@
 //! are, which has Rescue, and the terminal's shell (`term::Session`), so
 //! Show Rescue Here moves Rescue with its shell as it was.
 
+mod capture;
 mod procs;
 mod term;
+#[cfg(test)]
+#[path = "../../../tools/dev/test_pid.rs"]
+mod test_pid;
 
 use std::collections::HashMap;
 
@@ -50,6 +55,7 @@ struct Rescue {
     /// The processes as last found (a surface that takes Rescue over
     /// starts with them).
     processes: Vec<procs::Proc>,
+    capture: capture::Strip,
     outputs: Vec<OutputInfo>,
     /// The display Rescue shows on (None: the main one).
     here: Option<String>,
@@ -105,8 +111,8 @@ impl Rescue {
                 // pointer.
                 l.keyboard = if is_main { LayerKeyboard::OnDemand } else { LayerKeyboard::None };
             });
-            let (session, processes, there) = (self.session.clone(), self.processes.clone(), there.clone());
-            let window = olo_kit::open_window(options, move |cx| Screen::new(output, is_main.then_some((session, processes)), there, cx));
+            let (session, processes, capture, there) = (self.session.clone(), self.processes.clone(), self.capture.clone(), there.clone());
+            let window = olo_kit::open_window(options, move |cx| Screen::new(output, is_main.then_some((session, processes, capture)), there, cx));
             self.windows.insert(name, window);
         }
     }
@@ -164,6 +170,8 @@ enum ScreenMsg {
     /// The shell ended.
     Exited,
     Found(Vec<procs::Proc>),
+    Capture(capture::Strip),
+    EndCapture,
     Note((String, bool)),
     /// Where Rescue is now (for a surface that hasn't it).
     There(String),
@@ -188,6 +196,7 @@ struct Main {
     terminal: Child<term::Terminal>,
     processes: Vec<procs::Proc>,
     process_list: ListModel,
+    capture: capture::Strip,
     panels: ListModel,
     /// What the last thing done came to: its words, and whether it went wrong.
     note: Option<(String, bool)>,
@@ -203,8 +212,8 @@ struct Screen {
 }
 
 impl Screen {
-    fn new(output: String, main: Option<(term::Session, Vec<procs::Proc>)>, there: String, cx: &mut Cx<Self>) -> Screen {
-        let main = main.map(|(session, processes)| {
+    fn new(output: String, main: Option<(term::Session, Vec<procs::Proc>, capture::Strip)>, there: String, cx: &mut Cx<Self>) -> Screen {
+        let main = main.map(|(session, processes, capture)| {
             let terminal = cx.new_view({
                 let session = session.clone();
                 move |_| term::Terminal::new(session)
@@ -212,7 +221,7 @@ impl Screen {
             // Typing is the shell's from the start.
             let focus = terminal.read(cx).focus.clone();
             focus.focus(cx);
-            Main { session, terminal, processes, process_list: ListModel::new(false), panels: ListModel::new(false), note: None }
+            Main { session, terminal, processes, process_list: ListModel::new(false), capture, panels: ListModel::new(false), note: None }
         });
         Screen { output, main, there }
     }
@@ -259,20 +268,38 @@ impl Main {
 
     fn end_selected(&mut self, force: bool) {
         let Some(p) = self.process_list.state().single().and_then(|i| self.processes.get(i)).cloned() else { return };
-        self.note = Some(match procs::end(p.pid, force) {
-            Ok(()) if force => (format!("{} ({}) was made to quit.", p.name, p.pid), false),
-            Ok(()) => (format!("{} ({}) was asked to quit.", p.name, p.pid), false),
-            Err(e) => (format!("{} ({}) wasn't ended: {e}", p.name, p.pid), true),
+        let ended = procs::end(p.id, force);
+        if let Ok(false) = ended {
+            // (Its row goes now, not when the list is next read.)
+            let others = self.processes.iter().filter(|other| other.id != p.id).cloned().collect();
+            self.found(others);
+        }
+        self.note = Some(match ended {
+            Ok(true) if force => (format!("{} ({}) was made to quit.", p.name, p.id.pid), false),
+            Ok(true) => (format!("{} ({}) was asked to quit.", p.name, p.id.pid), false),
+            Ok(false) => (format!("{} ({}) has already quit.", p.name, p.id.pid), false),
+            Err(e) => (format!("{} ({}) wasn't ended: {e}", p.name, p.id.pid), true),
         });
     }
 
     /// The processes as just found: the selection stays with its process
-    /// as the order changes.
+    /// as the order changes, and goes with it.
     fn found(&mut self, found: Vec<procs::Proc>) {
-        let pid = self.process_list.state().single().and_then(|i| self.processes.get(i)).map(|p| p.pid);
+        let chosen = self.process_list.state().single().and_then(|i| self.processes.get(i)).map(|p| p.id);
+        // (A button held on the chosen row chooses that row again as it is
+        // let go of, whichever process has come to its place.)
+        if !self.processes.iter().map(|p| p.id).eq(found.iter().map(|p| p.id)) {
+            self.process_list.let_go();
+        }
         self.processes = found;
-        if let Some(at) = pid.and_then(|pid| self.processes.iter().position(|p| p.pid == pid)) {
-            self.process_list.state_mut().select(at);
+        let Some(chosen) = chosen else { return };
+        let mut state = self.process_list.state_mut();
+        match self.processes.iter().position(|p| p.id == chosen) {
+            Some(at) => state.select(at),
+            None => {
+                state.selected.clear();
+                (state.anchor, state.cursor) = (None, None);
+            }
         }
     }
 }
@@ -289,6 +316,13 @@ impl View for Screen {
             (ScreenMsg::Woke, Some(main)) => return main.terminal.update(cx, |t, cx| t.woke(cx)),
             (ScreenMsg::Exited, Some(_)) => {}
             (ScreenMsg::Found(found), Some(main)) => main.found(found),
+            (ScreenMsg::Capture(capture), Some(main)) => main.capture = capture,
+            (ScreenMsg::EndCapture, Some(main)) => {
+                ask(Request::ReleaseKeyboardCapture);
+                // The button goes, and typing is the shell's again.
+                let focus = main.terminal.read(cx).focus.clone();
+                focus.focus(cx);
+            }
             (ScreenMsg::Note(note), Some(main)) => main.note = Some(note),
             (ScreenMsg::OpenPanel(arg), Some(main)) => main.open_panel(arg),
             (ScreenMsg::OpenChosenPanel, Some(main)) => {
@@ -450,7 +484,7 @@ impl Screen {
         let list = ColumnListView::new(cx, "rescue-processes", &main.process_list, columns, main.processes.len(), move |screen: &Screen, cell, g| {
             let Some(p) = processes_of(screen).get(cell.row) else { return };
             let text = match cell.column {
-                0 => p.pid.to_string(),
+                0 => p.id.pid.to_string(),
                 1 => format!("{:.0}%", p.cpu),
                 2 => procs::memory(p.memory),
                 _ => p.name.clone(),
@@ -459,7 +493,7 @@ impl Screen {
         })
         // (A row is drawn again when what it says changes: every two
         // seconds, most rows' CPU.)
-        .row_key(move |screen, row| processes_of(screen).get(row).map_or(0, |p| style::key((p.pid, &p.name, (p.cpu.round() as i32), procs::memory(p.memory)))))
+        .row_key(move |screen, row| processes_of(screen).get(row).map_or(0, |p| style::key((p.id.pid, &p.name, (p.cpu.round() as i32), procs::memory(p.memory)))))
         .empty_text("Looking…")
         .type_select(move |screen, row| processes_of(screen).get(row).map_or(String::new(), |p| p.name.clone()).into())
         .on_select(cx.msg(ScreenMsg::Selected));
@@ -474,7 +508,16 @@ impl Screen {
                 .child(Button::new("Force End").id("force-end").enabled(selected).on_click(cx.msg(ScreenMsg::End(true)))),
         );
         let right = div().flex_1().min_w_0().flex().flex_col().gap(px(m::SPACING)).child(shell).child(processes);
-        div().size_full().flex().flex_col().gap(px(m::SPACING + 2.0)).p(px(m::WINDOW_INSET)).child(header).child(div().flex_1().min_h_0().flex().gap(px(m::SPACING + 4.0)).child(left).child(right))
+        let capture = main.capture.element(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(m::SPACING + 2.0))
+            .p(px(m::WINDOW_INSET))
+            .child(header)
+            .children(capture)
+            .child(div().flex_1().min_h_0().flex().gap(px(m::SPACING + 4.0)).child(left).child(right))
     }
 }
 
@@ -513,7 +556,7 @@ fn main() {
     }
     olo_kit::run(olo_protocol::rescue::APP_ID, |app: &mut AppCx| {
         let proxy = olo_kit::proxy();
-        let mut rescue = Rescue { session: term::Session::new(proxy.clone()), processes: Vec::new(), outputs: Vec::new(), here: None, windows: HashMap::new() };
+        let mut rescue = Rescue { session: term::Session::new(proxy.clone()), processes: Vec::new(), capture: Default::default(), outputs: Vec::new(), here: None, windows: HashMap::new() };
         // (No windows until the displays are known: it stays up.)
         olo_kit::background_app();
         olo_kit::message_handler(app, move |message, _| {
@@ -555,6 +598,13 @@ fn main() {
                 }
                 Err(m) => m,
             };
+            let message = match message.downcast::<capture::Asked>() {
+                Ok(asked) => {
+                    rescue.capture.now(asked.0);
+                    return rescue.to_main(ScreenMsg::Capture(rescue.capture.clone()));
+                }
+                Err(m) => m,
+            };
             let message = match message.downcast::<ShowHere>() {
                 Ok(here) => return rescue.show_here(here.0),
                 Err(m) => m,
@@ -564,6 +614,7 @@ fn main() {
             }
         });
         watch_server(proxy.clone());
+        capture::watch(proxy.clone());
         procs::watch(proxy);
     });
 }

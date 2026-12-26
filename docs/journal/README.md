@@ -6,11 +6,43 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-26
 
+### Olo Rescue: End keeps to the process you chose
+
+*11:31* — Above, before: the chosen process had quit by itself, the row below it was chosen in its place, and End would have ended that one. Now nothing is chosen once a process has quit, and End and Force End are dimmed. If it quits as End is clicked, Rescue says that it has already quit.
+
+![Olo Rescue: End keeps to the process you chose](2026-12-26/113110-olo-rescue-end-keeps-to-the-process-you-chose.png)
+
+### AirPlay: an older receiver is called one
+
+*11:28* — Preferences ▸ AirPlay. Before on the left: Pair… on a receiver from before AirPlay 2 could only fail, and the reason ran off the window's edge. Now its status says Older AirPlay, selecting it says that Olo can't send to it, and there is no Pair… button (middle). When another receiver doesn't answer, the whole message shows in red (right), and a long one goes on to a second line.
+
+![AirPlay: an older receiver is called one](2026-12-26/112836-airplay-an-older-receiver-is-called-one.png)
+
+### Deskbar: drag running apps into another order
+
+*06:27* — Drag a running app along Deskbar to change its place, in a corner column or in a row. A blue line shows where it will go, and Escape puts it back. Dragged 24 points past Deskbar's edge, it is a link to its program as before.
+
+![Deskbar: drag running apps into another order](2026-12-26/062732-deskbar-drag-running-apps-into-another-order.png)
+
 ### Agent Screens: Stop says which screens keep running
 
 *00:54* — Stop did nothing for a screen with no recorded actions, and skipped one without a word when several were chosen. It now asks for that screen too. A screen whose history can't be read keeps running, and the dialog says which and why (issue #261).
 
 ![Agent Screens: Stop says which screens keep running](2026-12-26/005419-agent-screens-stop-says-which-screens-keep-runni.png)
+
+### Olo asks before an app takes the keyboard
+
+*00:10* — A virtual machine or a remote desktop viewer can ask for every key pressed in its window. Olo asks once each time the app runs, and Return refuses. Release keyboard capture and Olo Rescue still work while the app has the keyboard. Both now have a row in Preferences ▸ Keyboard ▸ Shortcuts, where Olo Rescue's keys can't be changed.
+
+![Olo asks before an app takes the keyboard](2026-12-26/001021-olo-asks-before-an-app-takes-the-keyboard.png)
+
+## 2026-12-25
+
+### The login screen says why it refused
+
+*23:44* — Before on the left, now on the right. Above, the right password for an expired account: it was called incorrect and the panel shook, and now it says Can’t sign in with the system's reason under it. Below, the login screen as it comes back after a session that couldn't start: it said nothing, and now it says so with the cause. The reason stays until the person types, and the card grows downwards for a long one. An account locked after too many wrong passwords says Can’t sign in too, with the minutes left. The lock screen says Can’t unlock the same way.
+
+![The login screen says why it refused](2026-12-25/234435-the-login-screen-says-why-it-refused.png)
 
 ## 2026-12-24
 

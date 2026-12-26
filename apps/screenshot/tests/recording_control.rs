@@ -1,0 +1,1087 @@
+//! Run the built `olo-screenshot` as what controls a recording from
+//! elsewhere: `--stop`, `--discard`, `--restart`, `--pause` and `--mark`,
+//! said in another folder than the recorder's. They reach that recorder and
+//! no other process, whatever its status file still says, and no file is
+//! lost by them but the recording that is discarded. Also what the controls
+//! on the screen show and do, and what is left when a command is ended.
+
+use std::{
+    fs::File,
+    io::{Read as _, Write as _},
+    os::{
+        fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
+        unix::{
+            fs::{DirBuilderExt as _, PermissionsExt as _},
+            net::UnixStream,
+            process::{CommandExt as _, ExitStatusExt as _},
+        },
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+#[path = "../../../tools/dev/test_child.rs"]
+mod test_child;
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
+const HANG_GUARD: Duration = Duration::from_secs(75);
+const DISPLAY: &str = "wayland-none";
+const THEIRS: &str = "somebody's own file";
+
+/// What `folder` holds, in order.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+fn said(ran: &Output) -> Value {
+    serde_json::from_slice(&ran.stdout).unwrap_or_else(|e| panic!("{e}: {ran:?}"))
+}
+
+/// A runtime folder where a status is, with no desktop: the recorder is
+/// stood in for by a `cat`, which any of the recorder's signals ends.
+struct Status {
+    scratch: tempfile::TempDir,
+}
+
+impl Status {
+    fn new() -> Status {
+        let scratch = test_dir::new("rc");
+        let status = Status { scratch };
+        for folder in ["run", "run/olo-state", "home", "a", "b"] {
+            std::fs::DirBuilder::new().mode(0o700).create(status.at(folder)).unwrap();
+        }
+        status
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.scratch.path().join(name)
+    }
+
+    fn beside(&self, ending: &str) -> PathBuf {
+        self.at("run/olo-state").join(format!("recording-{DISPLAY}.{ending}"))
+    }
+
+    /// A process in folder `a`, with `open` open, that waits to be let go.
+    fn process(&self, open: Option<&Path>) -> Child {
+        let out = open.map_or_else(Stdio::null, |path| std::fs::File::create(path).unwrap().into());
+        Command::new("cat").current_dir(self.at("a")).stdin(Stdio::piped()).stdout(out).spawn().unwrap()
+    }
+
+    /// The status of a recording into `clip.mp4`, said by process `pid`,
+    /// and when that started, if it's said.
+    fn say(&self, pid: u32, start: Option<u64>) {
+        self.say_it_began_with(pid, start, &["--record", "--to", "clip.mp4"]);
+    }
+
+    fn say_it_began_with(&self, pid: u32, start: Option<u64>, args: &[&str]) {
+        let mut status = json!({ "pid": pid, "path": "clip.mp4", "started": 1, "what": "display", "recording": true, "args": args });
+        if let Some(start) = start {
+            status["start"] = start.into();
+        }
+        std::fs::write(self.beside("json"), status.to_string()).unwrap();
+    }
+
+    /// `olo-screenshot ARGS` in folder `b`.
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_olo-screenshot"));
+        command
+            .args(args)
+            .current_dir(self.at("b"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("OLO_LANGUAGE", "en")
+            .env("HOME", self.at("home"))
+            .env("XDG_RUNTIME_DIR", self.at("run"))
+            .env("WAYLAND_DISPLAY", DISPLAY)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", format!("unix:path={}", self.at("no-bus").display()))
+            .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", self.at("no-bus").display()))
+            .stdin(Stdio::null());
+        command
+    }
+}
+
+/// Lets a [`Status::process`] go: how it ended (with 0, or by the signal it
+/// had before).
+fn let_go(mut process: Child) -> ExitStatus {
+    drop(process.stdin.take());
+    test_child::wait(&mut process, Instant::now() + HANG_GUARD)
+}
+
+/// A recorder that was killed leaves its status, and its number may be
+/// another process's by now. That one is told apart by when it started, or,
+/// where an older status doesn't say, by the display's lock, which a recorder
+/// has open: that file, not another that had its name.
+#[test]
+fn a_status_left_behind_reaches_no_other_process() {
+    let status = Status::new();
+    let lock = status.beside("lock");
+    for command in ["--stop", "--discard", "--restart", "--pause", "--resume", "--mark"] {
+        for (what, says_start, has_open) in [("another start", true, true), ("no start", false, false), ("no start, another lock", false, true)] {
+            let other = status.process(has_open.then_some(&*lock));
+            if !says_start {
+                let _ = std::fs::remove_file(&lock);
+                std::fs::write(&lock, "").unwrap();
+            }
+            let start = olo_protocol::program::started(other.id() as i32).unwrap().unwrap();
+            status.say(other.id(), says_start.then_some(start - 1));
+            assert!(!says_start || said(&status.run(&["--recording"])).is_null(), "still said to be recording ({what})");
+            let ran = status.run(&[command]);
+            assert_eq!(let_go(other).code(), Some(0), "{command} reached another process ({what}): {ran:?}");
+            assert!(ran.status.code() == Some(1) && ran.stdout.is_empty(), "{command} ({what}): {ran:?}");
+            assert_eq!(names(&status.at("run/olo-state")), ["json", "lock"].map(|e| format!("recording-{DISPLAY}.{e}")), "{command} left something for the next recording ({what})");
+            std::fs::remove_file(&lock).unwrap();
+        }
+    }
+}
+
+/// A recorder that was going before an upgrade says neither when it started
+/// nor, given a relative `--to`, in which folder. It is stopped and paused
+/// all the same, and the file meant is the one in its own folder.
+#[test]
+fn a_recorder_from_before_an_upgrade_is_still_reached() {
+    let status = Status::new();
+    let (made, theirs) = (status.at("a/clip.mp4"), status.at("b/clip.mp4"));
+    std::fs::write(&made, "a video").unwrap();
+    std::fs::write(&theirs, THEIRS).unwrap();
+    for (command, signal) in [("--pause", libc::SIGUSR1), ("--stop", libc::SIGTERM)] {
+        let recorder = status.process(Some(&status.beside("lock")));
+        status.say(recorder.id(), None);
+        let ran = status.run(&[command]);
+        assert_eq!(let_go(recorder).signal(), Some(signal), "{command}: {ran:?}");
+        assert!(ran.status.success(), "{command}: {ran:?}");
+        assert_eq!(said(&ran)["path"], json!(made), "{command}");
+    }
+}
+
+/// That recorder puts its video over the file at `--to` before it deletes
+/// it: where there is one, a discard asks it for nothing. And it looks for
+/// the flag only once: where that is still there when it has ended, it isn't
+/// known to have discarded anything.
+#[test]
+fn a_recorder_from_before_an_upgrade_is_not_trusted_with_a_discard() {
+    let status = Status::new();
+    let (made, theirs) = (status.at("a/clip.mp4"), status.at("b/clip.mp4"));
+    std::fs::write(&theirs, THEIRS).unwrap();
+    for command in ["--discard", "--restart"] {
+        std::fs::write(&made, "an earlier file").unwrap();
+        let recorder = status.process(Some(&status.beside("lock")));
+        status.say(recorder.id(), None);
+        let refused = status.run(&[command]);
+        assert_eq!(let_go(recorder).code(), Some(0), "{command} had an earlier file deleted: {refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("move that file away first"), "{command}: {refused:?}");
+        std::fs::remove_file(&made).unwrap();
+        // (Ended by the signal itself: it never looks.)
+        let recorder = status.process(Some(&status.beside("lock")));
+        status.say(recorder.id(), None);
+        let ended = status.run(&[command]);
+        assert_eq!(let_go(recorder).signal(), Some(libc::SIGTERM), "{command}: {ended:?}");
+        for ran in [&refused, &ended] {
+            assert!(ran.status.code() == Some(1) && ran.stdout.is_empty(), "{command} said what it doesn't know: {ran:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), THEIRS, "{command}");
+        assert!(!status.beside("discard").exists(), "{command} left its flag for the next recording");
+    }
+}
+
+/// A recording is said to be discarded, and is started again, only when its
+/// recorder has said that it was: one that was killed may have left it.
+#[test]
+fn a_discard_is_said_only_when_the_recorder_says_it() {
+    let status = Status::new();
+    for command in ["--discard", "--restart"] {
+        let recorder = status.process(None);
+        status.say(recorder.id(), olo_protocol::program::started(recorder.id() as i32).unwrap());
+        let ran = status.run(&[command]);
+        assert_eq!(let_go(recorder).signal(), Some(libc::SIGTERM), "{command}: {ran:?}");
+        assert!(ran.status.code() == Some(1) && ran.stdout.is_empty(), "{command} said what it doesn't know: {ran:?}");
+    }
+}
+
+/// With no room in the runtime folder a discard fails, and nothing is left
+/// of it that the next `--stop` would lose the recording by.
+#[test]
+fn a_discard_that_cant_be_written_leaves_nothing() {
+    let status = Status::new();
+    let recorder = status.process(None);
+    status.say(recorder.id(), olo_protocol::program::started(recorder.id() as i32).unwrap());
+    let mut command = status.command(&["--discard"]);
+    // SAFETY: both only change the new process: no file of its own may
+    // grow, and that is an error for it, not a signal.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &none) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+    }
+    let ran = command.output().unwrap();
+    assert_eq!(let_go(recorder).code(), Some(0), "asked to end with no word that it's a discard: {ran:?}");
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(names(&status.at("run/olo-state")), [format!("recording-{DISPLAY}.json")]);
+}
+
+/// What an option is given, a missing one too, is never taken for another
+/// option, and a line asks for one thing: the recording that is going goes
+/// on where it asks for more, or for what no recording can have. (A length
+/// that none can have crashed the recorder or never ended, and where the
+/// window wasn't named, the whole screen would be recorded.)
+#[test]
+fn a_line_that_cant_be_meant_reaches_no_recording() {
+    let status = Status::new();
+    let run = |args: &[&str]| {
+        let recorder = status.process(None);
+        status.say(recorder.id(), olo_protocol::program::started(recorder.id() as i32).unwrap());
+        let ran = status.run(args);
+        (let_go(recorder), ran)
+    };
+    for (args, about) in [
+        (&["--silent", "--to", "--discard"][..], "--to"),
+        (&["--region", "--to", "--stop"], "--to"),
+        (&["--record", "--to", "--discard"], "--to"),
+        (&["--trim", "x.mp4", "--end", "1", "--to", "--stop"], "--to"),
+        (&["--gif", "x.mp4", "--to"], "--to"),
+        (&["--record", "--to", ""], "--to"),
+        (&["--record", "--to", "x.mp4", "--to", "y.mp4"], "--to"),
+        (&["--gif", "--stop"], "--gif"),
+        (&["--export", "--stop"], "--export"),
+        (&["--zoom-to", "--discard"], "--zoom-to"),
+        (&["--after", "--restart"], "--after"),
+        (&["--toggle-record", "--display", "--stop"], "--display"),
+        (&["--camera-bubble", "--camera", "--stop"], "two commands"),
+        (&["--silent", "--window", "--discard"], "two commands"),
+        (&["--region", "--restart"], "two commands"),
+        (&["--gif", "x.mp4", "--stop"], "two commands"),
+        (&["--mark", "a title", "--discard"], "two commands"),
+        (&["--stop", "--discard"], "two commands"),
+        (&["--mark", "a title", "--toggle-record"], "two commands"),
+        (&["--caption", "", "--toggle-record"], "two commands"),
+        (&["--toggle-record", "--region", "--silent"], "two commands"),
+        (&["--toggle-record", "--window", "bogus"], "--window"),
+        (&["--toggle-record", "--window", "1", "--region"], "--region"),
+        (&["--toggle-record", "--region", "junk"], "--region"),
+        (&["--toggle-record", "--pointer-size", "9"], "--pointer-size"),
+        (&["--toggle-record", "--sound", "loud"], "--sound"),
+        (&["--toggle-record", "--encoder", "best"], "--encoder"),
+        (&["--toggle-record", "--codec", "vp9"], "--codec"),
+        (&["--toggle-record", "--to", "clip.mp4/."], "is a folder"),
+        (&["--toggle-record", "--seconds", "inf"], "--seconds"),
+        (&["--record", "--seconds", "1e50"], "--seconds"),
+        (&["--record", "--seconds", "nan"], "--seconds"),
+        (&["--record", "--window", "--to", "x.mp4"], "--window"),
+        (&["--record", "--seconds", "0"], "--seconds"),
+        (&["--caption", "x", "--seconds", "inf"], "--seconds"),
+        (&["--gif", "x.mp4", "--fps", "many"], "--fps"),
+        (&["--gif", "x.mp4", "--width", "-1"], "--width"),
+    ] {
+        let (recorder, ran) = run(args);
+        assert_eq!(recorder.code(), Some(0), "{args:?} reached the recorder: {ran:?}");
+        assert!(ran.status.code() == Some(2) && ran.stdout.is_empty() && String::from_utf8_lossy(&ran.stderr).contains(about), "{args:?}: {ran:?}");
+    }
+    // (No app_server here to show it: only that it stops nothing.)
+    for args in [&["--caption", "--discard"][..], &["--caption", "--toggle-record"], &["--seconds", "3", "--caption", "--stop"]] {
+        let (recorder, ran) = run(args);
+        assert_eq!(recorder.code(), Some(0), "a caption reached the recorder: {ran:?}");
+    }
+    for (args, title) in [
+        (&["--mark", "--stop"][..], "--stop"),
+        (&["--mark", "--toggle-record"], "--toggle-record"),
+        (&["--mark", "--to"], "--to"),
+        (&["--display", "X", "--mark", "--discard"], "--discard"),
+        (&["--mark"], ""),
+    ] {
+        let (recorder, ran) = run(args);
+        assert_eq!((recorder.signal(), &said(&ran)["mark"]), (Some(libc::SIGRTMIN() + 1), &json!(title)), "{ran:?}");
+        assert_eq!(std::fs::read_to_string(status.beside("marks")).unwrap(), format!("{title}\n"));
+        std::fs::remove_file(status.beside("marks")).unwrap();
+    }
+    // The shortcut, whatever it would record, ends the one that is going.
+    for args in [&["--toggle-record", "--region"][..], &["--toggle-record", "--region", "10,10,99.5,80", "--seconds", "2"], &["--toggle-record", "--window", "7", "--codec", "h264"]] {
+        let (recorder, ran) = run(args);
+        assert_eq!(recorder.signal(), Some(libc::SIGTERM), "{args:?} didn't reach the recorder: {ran:?}");
+    }
+}
+
+/// A recording that can't be started again isn't discarded for that. (Its
+/// status doesn't say with what it was started, as a very old one's.)
+#[test]
+fn a_restart_of_who_knows_what_discards_nothing() {
+    let status = Status::new();
+    let recorder = status.process(None);
+    status.say_it_began_with(recorder.id(), olo_protocol::program::started(recorder.id() as i32).unwrap(), &[]);
+    let ran = status.run(&["--restart"]);
+    assert_eq!((let_go(recorder).code(), ran.status.code(), status.beside("discard").exists()), (Some(0), Some(1), false), "{ran:?}");
+}
+
+/// The controls that a recorder starts may come up once its recording has
+/// ended and another has begun. That one has its own.
+#[test]
+fn controls_that_come_too_late_take_no_other_recording() {
+    let status = Status::new();
+    let other = status.process(None);
+    status.say(other.id(), olo_protocol::program::started(other.id() as i32).unwrap());
+    let mut late = status.command(&["--controls", "1@1"]).stderr(Stdio::piped()).spawn().unwrap();
+    let ended = test_child::wait(&mut late, Instant::now() + HANG_GUARD);
+    // (There is no desktop here: they would fail to show, had they tried.)
+    assert!(ended.success(), "{:?}", late.wait_with_output());
+    assert_eq!(let_go(other).code(), Some(0));
+}
+
+fn send(process: &Child, signal: i32) {
+    // SAFETY: a signal to a child that hasn't been waited for.
+    assert_eq!(unsafe { libc::kill(process.id() as i32, signal) }, 0);
+}
+
+/// Until process `pid`, sent a SIGSTOP, does nothing more. (Or has ended,
+/// not waited for yet.)
+fn until_held(pid: u32) {
+    let deadline = Instant::now() + HANG_GUARD;
+    let state = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().rsplit(')').next().unwrap().trim_start().chars().next();
+    while !matches!(state(), Some('T' | 'Z')) {
+        assert!(Instant::now() < deadline, "it isn't held by the hang guard");
+        std::thread::yield_now();
+    }
+}
+
+/// Until `done`, with `process` still running.
+fn until(process: &mut Child, what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + HANG_GUARD;
+    while !done() {
+        assert!(process.try_wait().unwrap().is_none(), "it ended before {what}");
+        assert!(Instant::now() < deadline, "no {what} by the hang guard");
+        std::thread::yield_now();
+    }
+}
+
+/// `--trim` and `--gif` write under a hidden name first. Ended by a signal
+/// (^C, or their terminal closing), they take that away, and what was at the
+/// name they were given is still there.
+#[test]
+fn a_copy_that_is_ended_leaves_no_hidden_file() {
+    let status = Status::new();
+    let folder = status.at("b");
+    video(&folder.join("clip.mp4"));
+    let hidden = || names(&folder).iter().any(|n| n.ends_with(".part"));
+    let deadline = Instant::now() + HANG_GUARD;
+    for args in [&["--trim", "clip.mp4", "--end", "3", "--to", "old"][..], &["--gif", "clip.mp4", "--to", "old"]] {
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // Again and again, until the signal comes while the copy is made.
+            // One that is done by then is whole, and has the name.
+            loop {
+                std::fs::write(folder.join("old"), THEIRS).unwrap();
+                let mut copy = status.command(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+                let mut midway = false;
+                while copy.try_wait().unwrap().is_none() {
+                    if hidden() {
+                        send(&copy, libc::SIGSTOP);
+                        until_held(copy.id());
+                        midway = hidden();
+                        send(&copy, signal);
+                        send(&copy, libc::SIGCONT);
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                let ended = test_child::wait(&mut copy, deadline);
+                assert_eq!(names(&folder), ["clip.mp4", "old"], "{args:?} ended by signal {signal}: {ended}");
+                assert_eq!(text(&folder.join("old")) == THEIRS, !ended.success(), "{args:?} ended by signal {signal}: {ended}");
+                if midway && !ended.success() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{args:?} was always done before signal {signal}");
+            }
+        }
+    }
+}
+
+/// A pipe that nobody writes to is no video. It is refused before anything
+/// is made: opened as a file is, it would be waited for, through every
+/// signal but SIGKILL.
+#[test]
+fn a_pipe_is_not_waited_for() {
+    let status = Status::new();
+    let folder = status.at("b");
+    let pipe = std::ffi::CString::new(folder.join("clip.mp4").to_str().unwrap()).unwrap();
+    // SAFETY: a C string, alive for the call.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    for args in [&["--trim", "clip.mp4", "--end", "1"][..], &["--gif", "clip.mp4"], EXPORT, &[EXPORT, &["--to", "out.mp4"]].concat()] {
+        let mut copy = status.command(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let ended = test_child::wait(&mut copy, Instant::now() + HANG_GUARD);
+        let ran = copy.wait_with_output().unwrap();
+        assert!(ended.code() == Some(1) && String::from_utf8_lossy(&ran.stderr).contains("clip.mp4: not a file"), "{args:?}: {ended}, {ran:?}");
+        assert_eq!(names(&folder), ["clip.mp4"], "{args:?}");
+    }
+}
+
+/// Four seconds of video, a picture a second.
+fn video(path: &Path) {
+    let mut encoder = olo_video::H264::new(64, 48, 1).unwrap();
+    let mut mp4 = olo_video::Mp4::create(path, 64, 48, 1000).unwrap();
+    for i in 0..4u8 {
+        let (bits, key) = encoder.encode(&[i * 60; 64 * 48 * 4], 64 * 4, olo_video::Order::Bgra).unwrap();
+        mp4.add(&bits, key, 1000).unwrap();
+    }
+    mp4.finish().unwrap();
+}
+
+const EXPORT: &[&str] = &["--export", "clip.mp4", "--encoder", "cpu"];
+
+/// With no `--to`, a video edited again goes beside the first edit, as a
+/// trimmed copy or a GIF does.
+#[test]
+fn an_export_replaces_no_earlier_one() {
+    let status = Status::new();
+    let folder = status.at("b");
+    video(&folder.join("clip.mp4"));
+    for (name, edit) in [("clip (edited).mp4", &["--keep", "0-1"][..]), ("clip (edited) (2).mp4", &["--keep", "0-3"]), ("clip (edited).gif", &["--format", "gif"])] {
+        let ran = status.run(&[EXPORT, edit].concat());
+        assert_eq!(said(&ran)["path"], json!(name), "{ran:?}");
+        assert_eq!(said(&ran)["bytes"], json!(std::fs::metadata(folder.join(name)).unwrap().len()));
+    }
+    let seconds = |name: &str| olo_video::read::Video::open(&folder.join(name)).unwrap().seconds().round();
+    assert_eq!((seconds("clip (edited).mp4"), seconds("clip (edited) (2).mp4")), (1.0, 3.0), "the first edit is still there");
+    assert_eq!(names(&folder).len(), 4, "{:?}", names(&folder));
+}
+
+/// An export whose progress nobody can read any more, or that is ended while
+/// it waits for somebody to read it, stops, and leaves nothing.
+#[test]
+fn an_export_that_is_left_leaves_nothing() {
+    let status = Status::new();
+    let folder = status.at("b");
+    video(&folder.join("clip.mp4"));
+    for to in [&["--to", "out.mp4"][..], &[]] {
+        for hang_up in [false, true] {
+            let (read, write) = std::io::pipe().unwrap();
+            // Full, so that it is held at its first line.
+            let full = |on: bool| {
+                // SAFETY: a flag set on an open pipe of our own.
+                unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFL, if on { libc::O_NONBLOCK } else { 0 }) };
+            };
+            full(true);
+            while (&write).write(&[b' '; 4096]).is_ok() {}
+            full(false);
+            let mut export = status.command(&[EXPORT, &["--progress"], to].concat()).stdout(write).stderr(Stdio::null()).spawn().unwrap();
+            until(&mut export, "hidden file", || names(&folder).len() > 1);
+            // (Still open where it is ended: it could be read, and isn't.)
+            let _unread = hang_up.then_some(read);
+            if hang_up {
+                send(&export, libc::SIGHUP);
+            }
+            // (Cut off, it ends as a shell expects: 128 and SIGPIPE.)
+            assert_eq!(test_child::wait(&mut export, Instant::now() + HANG_GUARD).code(), Some(if hang_up { 1 } else { 141 }));
+            assert_eq!(names(&folder), ["clip.mp4"], "{to:?}, ended by a signal: {hang_up}");
+        }
+    }
+}
+
+/// A private desktop, and recordings of it.
+struct Desktop {
+    scratch: tempfile::TempDir,
+    env: Vec<(String, String)>,
+    target: PathBuf,
+    deadline: Instant,
+}
+
+impl Desktop {
+    fn new() -> Desktop {
+        let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+        for name in ["olo-app-server", "olo-bus"] {
+            assert!(target.join("debug").join(name).is_file(), "missing {name}, run jato build -p app_server -p olo-bus");
+        }
+        let mut desktop = Desktop { scratch: test_dir::new("rc"), env: Vec::new(), target, deadline: Instant::now() + HANG_GUARD };
+        for folder in ["home", "home/Videos", "a", "b"] {
+            std::fs::create_dir(desktop.at(folder)).unwrap();
+        }
+        let (home, pid) = (desktop.at("home"), std::process::id().to_string());
+        desktop.session(&["start", "s", "640x400", "--scale", "1", "--owner", &pid, "--home", home.to_str().unwrap()]);
+        let env: Value = serde_json::from_slice(&std::fs::read(desktop.at("desks/s/env.json")).unwrap()).unwrap();
+        desktop.env = env.as_object().unwrap().iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
+        desktop
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.scratch.path().join(name)
+    }
+
+    /// Nothing of the computer's: a test desktop, and a program in it,
+    /// shares its system bus and sound unless told otherwise.
+    fn own(&self) -> [(&str, String); 3] {
+        [
+            ("DBUS_SYSTEM_BUS_ADDRESS", format!("unix:path={}", self.at("no-system-bus").display())),
+            ("PULSE_SERVER", format!("unix:{}", self.at("no-sound").display())),
+            ("PIPEWIRE_REMOTE", self.at("no-pipewire").display().to_string()),
+        ]
+    }
+
+    fn session(&self, args: &[&str]) {
+        let out = self.tsession(args);
+        assert!(out.status.success(), "tsession {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn tsession(&self, args: &[&str]) -> Output {
+        Command::new("/usr/bin/python3")
+            .args(["-I", concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/dev/tsession")])
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.at("home"))
+            .env("TMPDIR", self.scratch.path())
+            .env("TSESSION_DIR", self.scratch.path())
+            .env("TSESSION_TREE_ONLY", "1")
+            .env("OLO_LANGUAGE", "en")
+            .env("CARGO_TARGET_DIR", &self.target)
+            .envs(self.own())
+            .env("OLO_POOL_PORT", "0")
+            .env("OLO_POOL_PROXY_PORT", "0")
+            .env("OLO_REALTIME", "0")
+            .output()
+            .unwrap()
+    }
+
+    fn command(&self, folder: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_olo-screenshot"));
+        command.args(args).current_dir(self.at(folder)).env_clear().env("PATH", "/usr/bin:/bin").env("OLO_LANGUAGE", "en");
+        command.envs(self.env.iter().map(|(k, v)| (k, v))).envs(self.own()).stdin(Stdio::null());
+        // The usual one, by which a new file can be read by everyone.
+        // SAFETY: umask only sets the new process's own mask.
+        unsafe {
+            command.pre_exec(|| {
+                libc::umask(0o022);
+                Ok(())
+            });
+        }
+        command
+    }
+
+    /// `olo-screenshot ARGS` in `folder`, till nobody has its output any
+    /// more: nothing it starts keeps that.
+    fn run(&self, folder: &str, args: &[&str]) -> Output {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut command = self.command(folder, args);
+        std::thread::spawn(move || tx.send(command.output().unwrap()));
+        rx.recv_timeout(self.deadline.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("{args:?} didn't end, or left its output to another"))
+    }
+
+    /// What is being recorded.
+    fn going(&self) -> Value {
+        said(&self.run("home", &["--recording"]))
+    }
+
+    /// A recorder started in `folder`, with a picture written by now.
+    fn record(&self, folder: &str, args: &[&str]) -> Child {
+        let mut recorder = self.command(folder, &["--record", "--sound", "none", "--encoder", "cpu"]).args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        self.until_written(if args.contains(&"--to") { folder } else { "home/Videos" }, || {
+            if recorder.try_wait().unwrap().is_some() {
+                let mut why = String::new();
+                std::io::Read::read_to_string(&mut recorder.stderr.take().unwrap(), &mut why).unwrap();
+                panic!("no recording {args:?}: {why}");
+            }
+        });
+        recorder
+    }
+
+    /// The desktop's shortcut, with no countdown: the recorder it starts.
+    fn toggle(&self, args: &[&str]) -> Child {
+        let start = ["--toggle-record", "--sound", "none", "--encoder", "cpu", "--countdown", "0", "--to", "clip.mp4"];
+        self.command("a", &start).args(args).stdout(Stdio::null()).stderr(File::create(self.at("said")).unwrap()).spawn().unwrap()
+    }
+
+    /// `look` again and again, until it finds something.
+    fn find<T>(&self, what: &str, look: impl Fn() -> Option<T>) -> T {
+        loop {
+            if let Some(found) = look() {
+                return found;
+            }
+            assert!(Instant::now() < self.deadline, "no {what} by the hang guard");
+            std::thread::yield_now();
+        }
+    }
+
+    /// The processes that show, or are to show, a recording's controls here.
+    /// (Only of those that run this build's `olo-screenshot --controls` is it
+    /// looked up which desktop they are on.)
+    fn bars(&self) -> Vec<u32> {
+        let run = format!("XDG_RUNTIME_DIR={}", self.env.iter().find(|(k, _)| k == "XDG_RUNTIME_DIR").unwrap().1);
+        let ours = std::fs::canonicalize(env!("CARGO_BIN_EXE_olo-screenshot")).unwrap();
+        let running = names(Path::new("/proc")).into_iter().filter_map(|name| name.parse().ok());
+        let of = |pid: u32, what: &str| std::fs::read_to_string(format!("/proc/{pid}/{what}")).unwrap_or_default();
+        running.filter(|pid| of(*pid, "cmdline").split('\0').take(2).eq([ours.to_str().unwrap(), "--controls"]) && of(*pid, "environ").split('\0').any(|v| v == run)).collect()
+    }
+
+    /// What the first window of process `pid` shows, as an agent reads it.
+    fn tree(&self, pid: u32) -> Option<Vec<Value>> {
+        let mut socket = UnixStream::connect(self.at("run").join(format!("olo-menus-{pid}.sock"))).ok()?;
+        socket.set_read_timeout(Some(HANG_GUARD)).unwrap();
+        socket.write_all(b"{\"tree\":true}\n").ok()?;
+        let mut said = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(socket), &mut said).ok()?;
+        let windows: Value = serde_json::from_str(&said).ok()?;
+        windows[0]["nodes"].as_array().cloned()
+    }
+
+    /// Where `button` is, if the only controls there are have it.
+    fn button(&self, button: &str) -> Option<[String; 2]> {
+        let [bar] = self.bars()[..] else { return None };
+        let nodes = self.tree(bar)?;
+        let node = nodes.iter().find(|n| n["role"] == "Button" && n["name"] == button)?;
+        let at = |n: &Value, what: &str| n[what].as_f64().unwrap();
+        // (Their window opens with no room for the bar's shadow, then fits
+        // itself to the bar: it is centred, 2 points from the top.)
+        let fits = at(node, "y") + at(node, "height") < at(&nodes[0], "height");
+        let x = (640.0 - at(&nodes[0], "width")) / 2.0 + at(node, "x") + at(node, "width") / 2.0;
+        fits.then(|| [x, 2.0 + at(node, "y") + at(node, "height") / 2.0].map(|v| v.round().to_string()))
+    }
+
+    fn click(&self, [x, y]: [String; 2]) {
+        self.session(&["click", "s", &x, &y]);
+    }
+
+    /// Stop clicked in the controls, until they take it: they can be read a
+    /// moment before they are on the screen.
+    fn stop_by_the_controls(&self) {
+        self.find("Stop", || self.button("Stop"));
+        self.find("end of the recording", || self.button("Stop").map(|at| self.click(at)).is_none().then_some(()));
+    }
+
+    /// Until a recorder has written pictures in `folder`: its file there.
+    /// (A picture is written once the next has come, and a still screen has
+    /// no next. A caption is in what is recorded, and fades in.)
+    fn until_written(&self, folder: &str, mut going: impl FnMut()) -> PathBuf {
+        for n in 1u32.. {
+            let part = names(&self.at(folder)).into_iter().find(|n| n.ends_with(".part")).map(|n| self.at(folder).join(n));
+            if let Some(part) = part.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0)) {
+                return part;
+            }
+            going();
+            assert!(Instant::now() < self.deadline, "no recording by the hang guard");
+            self.run("home", &["--caption", &format!("{n}: the quick brown fox jumps over the lazy dog, and goes on doing so for as long as it is recorded")]);
+        }
+        unreachable!()
+    }
+
+    /// `command`, which ends a recording, held once it has asked `recorder`
+    /// to end: that ends, and `command` doesn't know it yet.
+    fn held(&self, recorder: &Child, command: &str) -> Child {
+        // (The recorder is held first, or it would have gone by then.)
+        send(recorder, libc::SIGSTOP);
+        until_held(recorder.id());
+        let mut command = self.command("b", &[command]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        until(&mut command, "signal to the recorder", || {
+            let status = std::fs::read_to_string(format!("/proc/{}/status", recorder.id())).unwrap();
+            let pending = status.lines().find_map(|l| l.strip_prefix("ShdPnd:")).unwrap();
+            u64::from_str_radix(pending.trim(), 16).unwrap() & (1 << (libc::SIGTERM - 1)) != 0
+        });
+        send(&command, libc::SIGSTOP);
+        until_held(command.id());
+        send(recorder, libc::SIGCONT);
+        command
+    }
+
+    /// The recorder's end, after a command that asked for it.
+    fn ended(&self, mut recorder: Child) {
+        let status = test_child::wait(&mut recorder, self.deadline);
+        let mut why = String::new();
+        // (`toggle`'s is a file.)
+        match recorder.stderr.take() {
+            Some(mut said) => drop(said.read_to_string(&mut why).unwrap()),
+            None => why = text(&self.at("said")),
+        }
+        assert!(status.success(), "{status}: {why}");
+    }
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        // (Its recorder ends with it, whatever became of the test.)
+        let out = self.tsession(&["stop", "s"]);
+        assert!(std::thread::panicking() || out.status.success(), "{out:?}");
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// What is in the file at `path` (nothing: there is none).
+fn text(path: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+}
+
+const CLIP: [&str; 2] = ["--to", "clip.mp4"];
+
+/// Discarded, restarted and stopped from another folder, which has a file
+/// of the same name.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_recording_is_ended_from_another_folder() {
+    let desk = Desktop::new();
+    let (made, theirs) = (desk.at("a/clip.mp4"), desk.at("b/clip.mp4"));
+    std::fs::write(&theirs, THEIRS).unwrap();
+    let recorder = desk.record("a", &CLIP);
+    let ran = desk.run("b", &["--discard"]);
+    assert!(ran.status.success(), "{ran:?}");
+    desk.ended(recorder);
+    assert_eq!(text(&theirs), THEIRS, "--discard took another file for the recording");
+    assert!(names(&desk.at("a")).is_empty(), "nothing is kept: {:?}", names(&desk.at("a")));
+
+    let recorder = desk.record("a", &CLIP);
+    let ran = desk.run("b", &["--restart"]);
+    assert!(ran.status.success(), "{ran:?}");
+    desk.ended(recorder);
+    desk.until_written("a", || {});
+    assert_eq!(desk.going()["path"], json!(made), "restarted into the folder it was started in");
+    let ran = desk.run("b", &["--stop"]);
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(said(&ran)["path"], json!(made));
+    assert_eq!((names(&desk.at("a")), names(&desk.at("b"))), (vec!["clip.mp4".to_owned()], vec!["clip.mp4".to_owned()]));
+    assert_eq!(text(&theirs), THEIRS, "--restart took another file for the recording");
+}
+
+/// A file that a recording is to replace goes only once there is a video to
+/// have its place, which a discarded one hasn't. A folder can't be replaced:
+/// said before anything is recorded, not after.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_discarded_recording_replaces_nothing() {
+    let desk = Desktop::new();
+    let made = desk.at("a/clip.mp4");
+    std::fs::write(&made, THEIRS).unwrap();
+    let recorder = desk.record("a", &CLIP);
+    assert!(desk.run("a", &["--discard"]).status.success());
+    desk.ended(recorder);
+    assert_eq!((names(&desk.at("a")), text(&made)), (vec!["clip.mp4".to_owned()], THEIRS.to_owned()));
+    let ran = desk.run("home", &["--record", "--seconds", "1", "--to", "Videos"]);
+    assert!(!ran.status.success() && String::from_utf8_lossy(&ran.stderr).contains("is a folder"), "{ran:?}");
+}
+
+/// With `--as-gif` the GIF is what is made: a video of the name that was
+/// given stays.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_recording_made_a_gif_replaces_no_video() {
+    let desk = Desktop::new();
+    let made = desk.at("a/clip.mp4");
+    std::fs::write(&made, THEIRS).unwrap();
+    let recorder = desk.record("a", &["--as-gif", "--to", "clip.mp4"]);
+    let ran = desk.run("b", &["--stop"]);
+    desk.ended(recorder);
+    assert_eq!(names(&desk.at("a")), ["clip.gif", "clip.mp4"], "{ran:?}");
+    assert_eq!(text(&made), THEIRS);
+    let gif = desk.at("a/clip.gif");
+    assert_eq!(said(&ran)["path"], json!(gif));
+    // A name that says it is a folder's isn't that of the file there.
+    std::fs::write(&gif, THEIRS).unwrap();
+    let ran = desk.run("a", &["--record", "--sound", "none", "--encoder", "cpu", "--seconds", "0.1", "--as-gif", "--to", "clip.gif/."]);
+    assert_eq!((ran.status.code(), &*text(&gif)), (Some(2), THEIRS), "{ran:?}");
+}
+
+/// A folder that takes the name meanwhile can't be replaced. What was
+/// recorded is kept all the same, as a video at the next free name, and
+/// `--stop` says which.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_recording_whose_name_is_taken_by_a_folder_is_kept() {
+    let desk = Desktop::new();
+    for (args, taken, kept) in [(&["--as-gif", "--to", "gif.gif"][..], "gif.gif", "gif.mp4"), (&["--to", "clip.mp4"], "clip.mp4", "clip (2).mp4")] {
+        let mut recorder = desk.record("a", args);
+        std::fs::create_dir(desk.at("a").join(taken)).unwrap();
+        let ran = desk.run("b", &["--stop"]);
+        assert!(!test_child::wait(&mut recorder, desk.deadline).success(), "it isn't where it was to go");
+        assert!(ran.status.success(), "{args:?}: the recording is lost: {ran:?}");
+        assert_eq!(said(&ran)["path"], json!(desk.at("a").join(kept)));
+        assert!(text(&desk.at("a").join(kept)).contains("ftyp"), "{kept} is a video");
+    }
+    assert_eq!(names(&desk.at("a")), ["clip (2).mp4", "clip.mp4", "gif.gif", "gif.mp4"], "and nothing else is left");
+}
+
+/// The folder may be renamed while it's recorded into: the recording goes
+/// with it, `--stop` says where to, and a discard leaves nothing in it.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_recording_goes_with_its_folder() {
+    let desk = Desktop::new();
+    let whole = desk.at("a/clip.mp4");
+    for (args, kept, begins) in [(&CLIP[..], "clip.mp4", "ftyp"), (&["--to", whole.to_str().unwrap()], "clip.mp4", "ftyp"), (&["--as-gif", "--to", "clip.gif"], "clip.gif", "GIF8")] {
+        for command in ["--stop", "--discard"] {
+            let recorder = desk.record("a", args);
+            std::fs::rename(desk.at("a"), desk.at("renamed")).unwrap();
+            let ran = desk.run("b", &[command]);
+            assert!(ran.status.success(), "{args:?} {command}: {ran:?}");
+            desk.ended(recorder);
+            if command == "--stop" {
+                assert_eq!(said(&ran)["path"], json!(desk.at("renamed").join(kept)));
+                assert_eq!(names(&desk.at("renamed")), [kept]);
+                assert!(text(&desk.at("renamed").join(kept)).contains(begins), "{kept} is what was recorded");
+            } else {
+                assert_eq!(names(&desk.at("renamed")), [""; 0], "{args:?}: said to be discarded, and kept");
+            }
+            assert!(!desk.at("a").exists(), "the old folder isn't made again");
+            std::fs::remove_dir_all(desk.at("renamed")).unwrap();
+            std::fs::create_dir(desk.at("a")).unwrap();
+        }
+    }
+    // One that is reached through a link is said as it was given.
+    std::os::unix::fs::symlink("a", desk.at("link")).unwrap();
+    let recorder = desk.record("a", &["--to", desk.at("link/clip.mp4").to_str().unwrap()]);
+    let ran = desk.run("b", &["--stop"]);
+    desk.ended(recorder);
+    assert_eq!(said(&ran)["path"], json!(desk.at("link/clip.mp4")), "{ran:?}");
+}
+
+/// What was recorded can be moved away before it is discarded: then it is
+/// kept, so nothing says that it was discarded, and nothing is started in
+/// its place.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_recording_that_was_moved_away_isnt_said_to_be_discarded() {
+    let desk = Desktop::new();
+    for command in ["--discard", "--restart"] {
+        let mut recorder = desk.record("a", &CLIP);
+        let part = desk.until_written("a", || {});
+        std::fs::rename(&part, desk.at("b/moved.mp4")).unwrap();
+        let ran = desk.run("home", &[command]);
+        assert!(!test_child::wait(&mut recorder, desk.deadline).success(), "{command}: it wasn't discarded");
+        assert!(ran.status.code() == Some(1) && ran.stdout.is_empty(), "{command} said what isn't so: {ran:?}");
+        assert_eq!(names(&desk.at("a")), [""; 0], "{command}: another recording was started");
+        assert!(text(&desk.at("b/moved.mp4")).contains("ftyp"), "{command}: the one that was moved is untouched");
+    }
+}
+
+/// Another recording may begin before a `--stop` has read where the last
+/// one went.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_stop_says_where_its_recording_went_after_the_next_has_begun() {
+    let desk = Desktop::new();
+    let first = desk.record("a", &CLIP);
+    let mut stop = desk.held(&first, "--stop");
+    desk.ended(first);
+    let second = desk.record("b", &["--to", "second.mp4"]);
+    send(&stop, libc::SIGCONT);
+    let status = test_child::wait(&mut stop, desk.deadline);
+    let ran = Output { status, ..stop.wait_with_output().unwrap() };
+    assert!(status.success(), "{ran:?}");
+    assert_eq!(said(&ran)["path"], json!(desk.at("a/clip.mp4")));
+    assert!(desk.run("a", &["--stop"]).status.success());
+    desk.ended(second);
+}
+
+/// With no `--to` a recording has a name of its own. Another file that gets
+/// it meanwhile keeps it, and is neither deleted nor said to be the video.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_file_that_took_the_recordings_name_is_not_the_recording() {
+    let desk = Desktop::new();
+    for command in ["--discard", "--stop"] {
+        let recorder = desk.record("a", &[]);
+        let named = PathBuf::from(desk.going()["path"].as_str().unwrap());
+        std::fs::write(&named, THEIRS).unwrap();
+        let ran = desk.run("b", &[command]);
+        assert!(ran.status.success(), "{ran:?}");
+        desk.ended(recorder);
+        assert!(named.exists(), "{command} deleted another file");
+        assert_eq!(text(&named), THEIRS);
+        let second = named.with_file_name(format!("{} (2).mp4", named.file_stem().unwrap().to_str().unwrap()));
+        assert_eq!(second.exists(), command == "--stop", "{command}");
+        if command == "--stop" {
+            assert_eq!(said(&ran)["path"], json!(second), "--stop names the video that was made");
+        }
+    }
+}
+
+/// What asked an earlier recording to be discarded, which ended without
+/// looking (it was killed), is not for the next one.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn an_earlier_discard_is_not_for_the_next_recording() {
+    let desk = Desktop::new();
+    let state = desk.at("run/olo-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let display = desk.env.iter().find(|(k, _)| k == "WAYLAND_DISPLAY").unwrap().1.clone();
+    for earlier in ["", "1@1"] {
+        std::fs::write(state.join(format!("recording-{display}.discard")), earlier).unwrap();
+        let recorder = desk.record("a", &CLIP);
+        let ran = desk.run("b", &["--stop"]);
+        desk.ended(recorder);
+        assert!(ran.status.success() && desk.at("a/clip.mp4").exists(), "discarded with the recording before it: {ran:?}");
+        std::fs::remove_file(desk.at("a/clip.mp4")).unwrap();
+    }
+}
+
+/// A private file that a recording, a trimmed copy or a GIF replaces: what
+/// is there after it is private too, and what is written until then.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_private_file_replaced_stays_private() {
+    let desk = Desktop::new();
+    let private = |name: &str| {
+        let path = desk.at("a").join(name);
+        std::fs::write(&path, "an earlier one").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    };
+    let [made, cut, gif] = ["clip.mp4", "cut.mp4", "cut.gif"].map(private);
+    let recorder = desk.record("a", &CLIP);
+    let written = mode(&desk.until_written("a", || {}));
+    assert!(desk.run("a", &["--stop"]).status.success());
+    desk.ended(recorder);
+    for args in [&["--trim", "clip.mp4", "--end", "60", "--to", "cut.mp4"][..], &["--gif", "clip.mp4", "--to", "cut.gif"], &["--gif", "clip.mp4"]] {
+        let ran = desk.run("a", args);
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+    }
+    let modes = [written, mode(&made), mode(&cut), mode(&gif)].map(|m| format!("{m:o}"));
+    assert_eq!(modes, ["600"; 4], "as it is written, the recording, the copy, the GIF");
+    assert_eq!(mode(&desk.at("a/clip.gif")), 0o644, "a new file is a new file");
+}
+
+/// The controls show what the recording does, though it began before they
+/// were on the screen. A Discard that can't be asked for gives their buttons
+/// back, since the recording goes on.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn the_controls_always_have_a_way_to_stop() {
+    let desk = Desktop::new();
+    let recorder = desk.toggle(&[]);
+    desk.find("Resume, once Pause is clicked", || {
+        if let Some(at) = desk.button("Pause") {
+            desk.click(at);
+        }
+        desk.button("Resume")
+    });
+    let state = desk.at("run/olo-state");
+    let allow = |mode| std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    desk.click(desk.button("Discard").unwrap());
+    desk.find("refusal", || text(&desk.at("said")).contains("discard").then_some(()));
+    allow(0o700);
+    desk.stop_by_the_controls();
+    desk.ended(recorder);
+    assert_eq!(names(&desk.at("a")), ["clip.mp4"], "it was stopped, not discarded");
+    desk.find("end of the controls", || desk.bars().is_empty().then_some(()));
+}
+
+/// The controls are of a recording that goes. While a region is dragged out
+/// there is none yet, however long that takes, and a second press of the
+/// shortcut then starts none and brings no controls of its own.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_recording_has_one_set_of_controls() {
+    let desk = Desktop::new();
+    let recorder = desk.toggle(&["--region"]);
+    desk.find("screen to drag on", || desk.tree(recorder.id()));
+    let again = desk.run("b", &["--toggle-record", "--countdown", "0", "--to", "again.mp4"]);
+    assert_eq!((again.status.code(), desk.bars()), (Some(1), vec![]), "{again:?}");
+    desk.session(&["drag", "s", "100", "150", "500", "350"]);
+    desk.stop_by_the_controls();
+    desk.ended(recorder);
+    assert_eq!((names(&desk.at("a")), names(&desk.at("b"))), (vec!["clip.mp4".to_owned()], vec![]));
+}
+
+/// What is clicked in the controls is for their own recording. By the time
+/// they come to it, that may have ended and another begun, which goes on as
+/// it was.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn the_controls_end_no_other_recording() {
+    /// Goes on when this goes.
+    struct Held(olo_system::process::Held);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = self.0.signal(libc::SIGCONT);
+        }
+    }
+    let desk = Desktop::new();
+    for clicks in [&["Mark", "Pause", "Restart"][..], &["Discard"], &["Stop"]] {
+        let first = desk.toggle(&[]);
+        // (Clicks reach them by now: these two did.)
+        for (button, then) in [("Pause", "Resume"), ("Resume", "Pause")] {
+            desk.find(then, || {
+                if let Some(at) = desk.button(button) {
+                    desk.click(at);
+                }
+                desk.button(then)
+            });
+        }
+        let at = clicks.iter().map(|button| desk.button(button).unwrap());
+        let at: Vec<[String; 2]> = at.collect();
+        let bar = desk.bars()[0];
+        let controls = Held(olo_system::process::Id::now(bar as i32).hold().unwrap().unwrap());
+        assert!(controls.0.signal(libc::SIGSTOP).unwrap());
+        until_held(bar);
+        at.into_iter().for_each(|at| desk.click(at));
+        assert!(desk.run("b", &["--stop"]).status.success());
+        desk.ended(first);
+        let mut other = desk.record("b", &["--to", "other.mp4"]);
+        drop(controls);
+        desk.find("end of the controls", || desk.bars().is_empty().then_some(()));
+        let now = desk.going();
+        assert_eq!((&now["pid"], &now["paused"], other.try_wait().unwrap()), (&json!(other.id()), &json!(false), None), "{clicks:?}: {}", text(&desk.at("said")));
+        assert!(desk.run("a", &["--stop"]).status.success());
+        desk.ended(other);
+        assert_eq!(olo_video::export::marks_of(&desk.at("b/other.mp4")), [], "{clicks:?}");
+        for made in ["a/clip.mp4", "b/other.mp4"] {
+            std::fs::remove_file(desk.at(made)).unwrap();
+        }
+    }
+}
+
+/// Another recording may begin once a `--restart` has ended the last one.
+/// It goes on, and the `--restart` says that it started nothing.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_restart_ends_no_other_recording() {
+    let desk = Desktop::new();
+    let first = desk.toggle(&[]);
+    desk.until_written("a", || {});
+    let mut restart = desk.held(&first, "--restart");
+    desk.ended(first);
+    let other = desk.record("b", &["--to", "other.mp4"]);
+    send(&restart, libc::SIGCONT);
+    let status = test_child::wait(&mut restart, desk.deadline);
+    let ran = Output { status, ..restart.wait_with_output().unwrap() };
+    assert_eq!((status.code(), desk.going()["pid"].as_u64()), (Some(1), Some(other.id().into())), "{ran:?}");
+    assert!(desk.run("a", &["--stop"]).status.success());
+    desk.ended(other);
+    assert_eq!((names(&desk.at("a")), names(&desk.at("b"))), (vec![], vec!["other.mp4".to_owned()]));
+}
+
+/// A recording whose terminal is closed is finished and kept.
+#[test]
+#[ignore = "live: olo-screenshot on a private desktop, with app_server and olo-bus built"]
+fn a_recording_outlives_its_terminal() {
+    let desk = Desktop::new();
+    let (mut ours, mut its) = (-1, -1);
+    // SAFETY: openpty fills in two descriptors, each owned below.
+    let (ours, its) = unsafe {
+        assert_eq!(libc::openpty(&mut ours, &mut its, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()), 0);
+        libc::fcntl(ours, libc::F_SETFD, libc::FD_CLOEXEC);
+        (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(its))
+    };
+    let mut recorder = desk.command("a", &["--record", "--sound", "none", "--encoder", "cpu", "--to", "clip.mp4"]);
+    recorder.stdin(its.try_clone().unwrap()).stdout(its.try_clone().unwrap()).stderr(its);
+    // SAFETY: setsid and ioctl only make the terminal the new process's own.
+    unsafe {
+        recorder.pre_exec(|| {
+            assert!(libc::setsid() > 0 && libc::ioctl(0, libc::TIOCSCTTY, 0) == 0);
+            Ok(())
+        });
+    }
+    let mut child = recorder.spawn().unwrap();
+    drop(recorder);
+    desk.until_written("a", || assert!(child.try_wait().unwrap().is_none(), "it ended"));
+    drop(ours);
+    let status = test_child::wait(&mut child, desk.deadline);
+    assert_eq!((status.code(), names(&desk.at("a"))), (Some(0), vec!["clip.mp4".to_owned()]), "{status}");
+    assert!(olo_video::read::Video::open(&desk.at("a/clip.mp4")).is_ok(), "a whole video");
+    assert_eq!(desk.going(), Value::Null, "nothing says that it goes on");
+}

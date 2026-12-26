@@ -28,17 +28,27 @@
 //! Locked, the chord changes the displays (a lock screen must be seen to
 //! be unlocked) and olo-rescue comes once the screen is unlocked: Rescue
 //! is no way past the lock. Pressed in Rescue, it brings olo-rescue back
-//! if it had gone. An app_server restarted in place stays in Rescue
-//! (handover.rs), and one started with `OLO_RESCUE` set starts in it.
+//! if it had gone, or once the one before has ended. An app_server
+//! restarted in place stays in Rescue (handover.rs), and one started with
+//! `OLO_RESCUE` set starts in it.
 
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+    process::Child,
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
-use olo_protocol::{DisplaySettings, KeyboardSettings, NightLightMode, Settings, Shortcut, rescue::NAMESPACE};
-use smithay::{desktop::LayerSurface, output::Output};
+use olo_protocol::{
+    DisplaySettings, KeyboardSettings, NightLightMode, Settings, Shortcut,
+    rescue::{BACKSPACE, DELETE, NAMESPACE},
+};
+use olo_sync::Mutex;
+use smithay::{
+    desktop::LayerSurface,
+    output::Output,
+    reexports::calloop::{Interest, Mode, PostAction, Readiness, generic::Generic},
+};
 use tracing::{info, warn};
 
 use crate::{
@@ -49,8 +59,9 @@ use crate::{
 
 /// Rescue is on (for what draws and finds surfaces, which has no state).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// olo-rescue's process while it runs (0: none).
-static CHILD: AtomicU32 = AtomicU32::new(0);
+/// olo-rescue, until it has ended and [`rescue_app_is_there`] has waited for
+/// it: its number is its own that long.
+static CHILD: Mutex<Option<Child>> = Mutex::new(None);
 /// app_server was started with `OLO_RESCUE` set (main.rs).
 static START: AtomicBool = AtomicBool::new(false);
 
@@ -94,8 +105,6 @@ const KEY_LEFTSHIFT: u32 = 42;
 const KEY_RIGHTSHIFT: u32 = 54;
 const KEY_LEFTMETA: u32 = 125;
 const KEY_RIGHTMETA: u32 = 126;
-const KEY_DELETE: u32 = 111;
-const KEY_BACKSPACE: u32 = 14;
 
 /// The modifiers held, physically, each of its own bit.
 fn bit(key: u32) -> Option<u8> {
@@ -144,7 +153,7 @@ impl Chord {
             return Fed::Swallow;
         }
         let all = self.held & 3 != 0 && self.held & 12 != 0 && self.held & 48 != 0;
-        if pressed && all && matches!(key, KEY_DELETE | KEY_BACKSPACE) {
+        if pressed && all && matches!(key, DELETE | BACKSPACE) {
             self.swallowing = Some(key);
             return Fed::Rescue;
         }
@@ -252,7 +261,19 @@ pub struct Rescue {
     pub workspace: u32,
     /// The workspace each display showed, by its key.
     pub(crate) before: HashMap<String, u32>,
+    /// The saved modes before Rescue, in case the driver rejects a change.
+    modes: HashMap<String, olo_protocol::Mode>,
     pub since: Instant,
+    /// olo-rescue was wanted while the one before was still there, and
+    /// starts once that has ended.
+    again: bool,
+}
+
+impl Rescue {
+    pub(crate) fn new(real: Settings, workspace: u32, before: HashMap<String, u32>) -> Self {
+        let modes = real.display.outputs.iter().filter_map(|(key, entry)| Some((key.clone(), entry.mode.clone()?))).collect();
+        Self { real, workspace, before, modes, since: Instant::now(), again: false }
+    }
 }
 
 impl<B: Backend + 'static> AnvilState<B> {
@@ -289,6 +310,8 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.hints.close();
         // (A held letter's accents too, and the keys they took: `accents`.)
         self.accents_reset();
+        // (The first key typed in Rescue would be Preferences' new shortcut.)
+        self.cancel_shortcut_recording();
         let real = self.settings.clone();
         let workspace = real.workspace_count.max(1);
         let shown: Vec<Output> = self.space.outputs().cloned().collect();
@@ -323,7 +346,8 @@ impl<B: Backend + 'static> AnvilState<B> {
             self.set_safe_color(o);
         }
         ACTIVE.store(true, Ordering::Relaxed);
-        self.rescue = Some(Rescue { real, workspace, before, since: Instant::now() });
+        self.rescue = Some(Rescue::new(real, workspace, before));
+        self.keyboard_capture_soon();
         // (Now that Rescue is on: its keys are Olo's own, not the person's commands.)
         self.bind_shortcuts();
         self.brighten_for_rescue();
@@ -341,6 +365,7 @@ impl<B: Backend + 'static> AnvilState<B> {
 
     pub fn leave_rescue(&mut self) {
         let Some(r) = self.rescue.take() else { return };
+        self.keyboard_capture_soon();
         ACTIVE.store(false, Ordering::Relaxed);
         stop_rescue_app();
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
@@ -357,20 +382,31 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
         self.apply_settings(r.real);
         for o in &outputs {
-            let saved = self.settings.display.config(&display_key(o), &o.name()).and_then(|c| c.mode);
-            self.set_rescue_mode(o, saved);
+            let (key, name) = (display_key(o), o.name());
+            let saved = self.settings.display.config(&key, &name).and_then(|c| c.mode);
+            let previous = r.modes.get(&key).or_else(|| r.modes.get(&name));
+            if !self.set_rescue_mode(o, saved.as_ref()) && saved.as_ref() != previous {
+                // A new choice gets its first real test here. Keep the old
+                // preference even if memory is too tight to apply it now.
+                self.set_rescue_mode(o, previous);
+                self.settings.display.config_mut(&key, &name).mode = previous.cloned();
+            }
             if let Err(e) = self.apply_color(o) {
                 warn!(output = o.name(), "colours: {e}");
             }
-            if self.settings.display.config(&display_key(o), &o.name()).and_then(|c| c.vrr) == Some(true)
+            if self.settings.display.config(&key, &name).and_then(|c| c.vrr) == Some(true)
                 && let Err(e) = self.backend_data.set_vrr(o, true)
             {
                 warn!(output = o.name(), "VRR: {e}");
             }
         }
+        if let Some(mode) = outputs.iter().find(|o| crate::power::is_internal(&o.name())).and_then(Output::current_mode) {
+            self.panel_mode_chosen(mode);
+        }
         let pointer = self.pointer.current_location();
         crate::shell::fixup_positions(&mut self.space, &self.settings.display, pointer);
         self.rehome_windows();
+        self.lock_outputs_changed();
         // (With the brightness Rescue left.)
         crate::desktop::save_settings(&self.settings);
         self.tell_workspaces();
@@ -383,21 +419,26 @@ impl<B: Backend + 'static> AnvilState<B> {
     }
 
     /// `o` at `mode` (None: its preferred one), if it isn't already.
-    fn set_rescue_mode(&mut self, o: &Output, mode: Option<olo_protocol::Mode>) {
+    fn set_rescue_mode(&mut self, o: &Output, mode: Option<&olo_protocol::Mode>) -> bool {
         let want = match mode {
             Some(m) => smithay::output::Mode { size: (m.width, m.height).into(), refresh: m.refresh },
             None => match o.preferred_mode() {
                 Some(m) => m,
-                None => return,
+                None => return false,
             },
         };
-        if o.current_mode() == Some(want) || !self.backend_data.supports_mode(o, want) {
-            return;
+        if o.current_mode() == Some(want) {
+            return true;
         }
-        match self.backend_data.set_mode(o, want) {
-            Ok(()) => self.backend_data.reset_buffers(o),
-            Err(e) => warn!(output = o.name(), "its mode: {e}"),
+        if !self.backend_data.supports_mode(o, want) {
+            return false;
         }
+        if let Err(e) = self.backend_data.set_mode(o, want) {
+            warn!(output = o.name(), "could not set the display mode: {e}");
+            return false;
+        }
+        self.backend_data.reset_buffers(o);
+        true
     }
 
     /// `o` in SDR, Accurate, without VRR (the safe settings have no
@@ -428,12 +469,21 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
     }
 
-    /// Start olo-rescue, unless it's running. It asks rtkit for Rescue's
-    /// priority itself as it starts (`RESCUE_NICE`), before its threads.
+    /// Start olo-rescue, unless it's running: one that Rescue ended as it
+    /// was left can take seconds to go, and the next starts then. It asks
+    /// rtkit for Rescue's priority itself as it starts (`RESCUE_NICE`),
+    /// before its threads.
     pub fn start_rescue_app(&mut self) {
         // (Never in this crate's own tests, whose app_server is in the test
         // binary: `find_program` looks beside it before PATH.)
-        if cfg!(test) || CHILD.load(Ordering::Relaxed) != 0 {
+        if cfg!(test) {
+            return;
+        }
+        let there = rescue_app_is_there();
+        if let Some(r) = &mut self.rescue {
+            r.again = there;
+        }
+        if there {
             return;
         }
         let program = olo_protocol::rescue::PROGRAM;
@@ -447,20 +497,32 @@ impl<B: Backend + 'static> AnvilState<B> {
             cmd.env("WAYLAND_DISPLAY", socket);
         }
         match cmd.spawn() {
-            Ok(mut child) => {
-                let pid = child.id();
-                CHILD.store(pid, Ordering::Relaxed);
-                info!(pid, "olo-rescue started");
-                let reaped = std::thread::Builder::new().name("olo-rescue".into()).spawn(move || {
-                    let status = child.wait();
-                    let _ = CHILD.compare_exchange(pid, 0, Ordering::Relaxed, Ordering::Relaxed);
-                    info!(pid, ?status, "olo-rescue ended");
+            Ok(child) => {
+                info!(pid = child.id(), "olo-rescue started");
+                let end = rustix::process::pidfd_open(rustix::process::Pid::from_child(&child), rustix::process::PidfdFlags::empty());
+                *CHILD.lock().unwrap() = Some(child);
+                let followed = end.map_err(|e| e.to_string()).and_then(|end| {
+                    let ended = |_: Readiness, _: &mut _, state: &mut Self| {
+                        state.rescue_app_ended();
+                        Ok(PostAction::Remove)
+                    };
+                    self.handle.insert_source(Generic::new(end, Interest::READ, Mode::Level), ended).map_err(|e| e.to_string())
                 });
-                if let Err(e) = reaped {
-                    warn!("olo-rescue's watcher: {e}");
+                if let Err(e) = followed {
+                    // (The keys still bring the next one.)
+                    warn!("olo-rescue can't be followed: {e}");
                 }
             }
             Err(e) => warn!(program, %e, "could not start"),
+        }
+    }
+
+    /// The next olo-rescue, where it was wanted while this one was still
+    /// there. (Locked, it comes as the screen is unlocked. One that ends by
+    /// itself is back with the keys, not over and over.)
+    fn rescue_app_ended(&mut self) {
+        if !rescue_app_is_there() && !self.lock.locked() && self.rescue.as_ref().is_some_and(|r| r.again) {
+            self.start_rescue_app();
         }
     }
 
@@ -487,13 +549,25 @@ impl<B: Backend + 'static> AnvilState<B> {
     }
 }
 
+/// Whether olo-rescue is running, or ending. One that has ended is waited
+/// for here and nowhere else.
+fn rescue_app_is_there() -> bool {
+    let mut child = CHILD.lock().unwrap();
+    let Some(running) = child.as_mut() else { return false };
+    let status = running.try_wait();
+    if let Ok(None) = status {
+        return true;
+    }
+    info!(pid = running.id(), ?status, "olo-rescue ended");
+    *child = None;
+    false
+}
+
 /// olo-rescue asked to go (Rescue over).
 fn stop_rescue_app() {
-    let pid = CHILD.load(Ordering::Relaxed);
-    if pid != 0 {
-        // SAFETY: a signal to our own child (reaped by its watcher, so
-        // the pid is still its until then).
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    if let Some(child) = &*CHILD.lock().unwrap() {
+        // SAFETY: a signal to our own child, not waited for yet.
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
     }
 }
 
@@ -505,23 +579,23 @@ mod tests {
     fn the_chord_from_any_side_and_its_delete_unseen() {
         let mut c = Chord::default();
         // Delete alone, or with only some of them: nothing.
-        assert_eq!(c.feed(KEY_DELETE, true), Fed::Pass);
-        assert_eq!(c.feed(KEY_DELETE, false), Fed::Pass);
+        assert_eq!(c.feed(DELETE, true), Fed::Pass);
+        assert_eq!(c.feed(DELETE, false), Fed::Pass);
         c.feed(KEY_LEFTCTRL, true);
         c.feed(KEY_RIGHTSHIFT, true);
-        assert_eq!(c.feed(KEY_DELETE, true), Fed::Pass);
-        assert_eq!(c.feed(KEY_DELETE, false), Fed::Pass);
+        assert_eq!(c.feed(DELETE, true), Fed::Pass);
+        assert_eq!(c.feed(DELETE, false), Fed::Pass);
         // With Super too (either side): Rescue, and its Delete's going
         // up seen by nobody.
         c.feed(KEY_RIGHTMETA, true);
-        assert_eq!(c.feed(KEY_DELETE, true), Fed::Rescue);
-        assert_eq!(c.feed(KEY_DELETE, false), Fed::Swallow);
+        assert_eq!(c.feed(DELETE, true), Fed::Rescue);
+        assert_eq!(c.feed(DELETE, false), Fed::Swallow);
         // A Mac's delete (Backspace) does too.
-        assert_eq!(c.feed(KEY_BACKSPACE, true), Fed::Rescue);
-        assert_eq!(c.feed(KEY_BACKSPACE, false), Fed::Swallow);
+        assert_eq!(c.feed(BACKSPACE, true), Fed::Rescue);
+        assert_eq!(c.feed(BACKSPACE, false), Fed::Swallow);
         // Let go of Shift: not any more.
         c.feed(KEY_RIGHTSHIFT, false);
-        assert_eq!(c.feed(KEY_DELETE, true), Fed::Pass);
+        assert_eq!(c.feed(DELETE, true), Fed::Pass);
     }
 
     #[test]
@@ -564,7 +638,7 @@ mod tests {
     #[test]
     #[ignore]
     fn rescue_cost() {
-        let keys = [KEY_LEFTCTRL, 30, 31, KEY_LEFTSHIFT, 32, KEY_DELETE, 14, 57];
+        let keys = [KEY_LEFTCTRL, 30, 31, KEY_LEFTSHIFT, 32, DELETE, 14, 57];
         let mut c = Chord::default();
         let n = 10_000_000u32;
         let t = std::time::Instant::now();
