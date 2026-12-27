@@ -1,4 +1,4 @@
-use super::{Factory, LOOP, Mode, plan::World, route::*};
+use super::{BASES, Factory, LOOP, Mode, Of, plan::World, route::*};
 use crate::Options;
 use std::{collections::BTreeSet, time::Duration};
 
@@ -61,11 +61,15 @@ fn a_minute_of_frames_stays_in_its_data() {
                     f.frame(w, h);
                     assert!(f.data.iter().flatten().all(|v| v.is_finite()), "{number} at {}", f.time);
                     let world = f.show.world.as_ref().unwrap();
+                    // A list ends before the next one starts, or the data does.
+                    let listed = |f: &Factory, of: Of| (f.data.len() as f32 - f.data[BASES + of as usize / 4][of as usize % 4]) as u32 * 4;
                     let len = |l: &super::Layer| l.sizes.len() as u32;
                     for d in &f.draws {
                         let (each, there) = match d.vertex {
                             "vs_ring" => (1008, world.wheels.1),
                             "vs_box" => (12, len(&world.boxes)),
+                            "vs_box_listed" => (12, listed(&f, Of::BoxList)),
+                            "vs_card_listed" => (4, listed(&f, Of::CardList)),
                             "vs_ware" => (12, len(&world.cargo)),
                             "vs_drum" => (72, len(&world.drums)),
                             "vs_card" => (4, len(&world.cards)),

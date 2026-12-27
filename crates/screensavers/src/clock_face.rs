@@ -19,8 +19,10 @@ impl Module for Show {
     }
 
     fn rests(&self) -> f64 {
-        // (The time drifts across the picture.)
-        if self.clock.is_some() { self.module.rests().min(1.0 / 95.0) } else { self.module.rests() }
+        // The time drifts across the picture, at the picture's own pace. While
+        // that holds still, the time goes on.
+        let rests = self.module.rests();
+        if self.clock.is_some() && rests > 0.05 { 1.0 / 95.0 } else { rests }
     }
 
     fn draw(&mut self, f: &Frame) {

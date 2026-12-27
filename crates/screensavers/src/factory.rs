@@ -57,6 +57,8 @@ const ARMY: usize = 9000;
 const HEADER: usize = 62;
 /// Where the instances of each kind start is written from this row on.
 const BASES: usize = 54;
+/// Half the frames of a 60 Hz display.
+const HALF: f64 = 1.0 / 30.0;
 /// The rows of the small pictures the thresholds of detail are for.
 const ROWS: f64 = 256.0;
 
@@ -89,7 +91,6 @@ struct Factory {
     rng: Rng,
     /// The number asked for, which stays.
     fixed: Option<u32>,
-    #[allow(dead_code)]
     mode: Mode,
     show: Show,
     next: Option<Show>,
@@ -100,6 +101,7 @@ struct Factory {
     ink: Vec<opening::Ink>,
     near_ids: Vec<u32>,
     glow_ids: Vec<u32>,
+    listed: Vec<u32>,
     /// The ink is all there is, and little enough to be the window's own.
     sparse: bool,
 }
@@ -133,6 +135,8 @@ enum Of {
     Ink,
     Near,
     Glow,
+    BoxList,
+    CardList,
 }
 
 /// The parts of the courier: middle and half its size, its paint (yellow,
@@ -153,29 +157,19 @@ fn courier_parts() -> Vec<[f32; 4]> {
     parts.iter().flat_map(|p: &[f32; 8]| [[p[0], p[1], p[2], p[3]], [p[4], p[5], p[6], p[7]]]).collect()
 }
 
-/// The device pixels to the side of one of the picture's own pixels.
-/// Normal draws 3D in pixel art (~225-290 rows) and full-res flat acts.
-/// Economic draws dense opening, plan, and mark at ~540 rows and 3D at ~216
-/// rows, scaled up directly by the compositor via `wp_viewport`.
-/// Ultra always renders at native display resolution (pixel = 1).
+/// The device pixels to the side of one of the picture's own. The 3D of
+/// Normal and Economic is pixel art: about 225 to 290 of them from top to
+/// bottom, whatever the screen. The change happens while everything is dark,
+/// in two steps. Economic draws the flat parts at about 1080 rows at most.
 fn chunk(mode: Mode, t: f64, w: u32, h: u32) -> u32 {
+    let whole = |rows: f64| (w.min(h) as f64 / rows).round().max(1.0) as u32;
+    let flat = !(TILT..54.95).contains(&t);
     match mode {
         Mode::Ultra => 1,
-        Mode::Normal => {
-            if !(TILT..54.95).contains(&t) {
-                return 1;
-            }
-            let whole = (w.min(h) as f64 / 256.0).round().max(1.0) as u32;
-            if t < 26.45 && whole > 2 { whole.div_ceil(2) } else { whole }
-        }
-        Mode::Economic => {
-            let short = w.min(h) as f64;
-            if (TILT..54.95).contains(&t) {
-                (short / 216.0).round().max(1.0) as u32
-            } else {
-                (short / 540.0).round().max(1.0) as u32
-            }
-        }
+        Mode::Normal if flat => 1,
+        Mode::Economic if flat => whole(1080.0),
+        _ if t < 26.45 && whole(256.0) > 2 => whole(256.0).div_ceil(2),
+        _ => whole(256.0),
     }
 }
 
@@ -225,7 +219,7 @@ impl Factory {
     fn new(fixed: Option<u32>, mode: Mode, seed: u64) -> Factory {
         let mut rng = Rng::new(seed);
         let number = fixed.unwrap_or_else(|| (rng.next_u64() >> 32) as u32);
-        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), near_ids: Vec::new(), glow_ids: Vec::new(), sparse: false }
+        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), near_ids: Vec::new(), glow_ids: Vec::new(), listed: Vec::new(), sparse: false }
     }
 
     /// A number whose factory is none of the last two journeys, in another
@@ -299,7 +293,25 @@ impl Factory {
         self.show.world = Some(world);
     }
 
-    /// Pack a slice of traveller indices into `self.data`, four to a row.
+    /// As `tiles`, as a list of instances and one draw: with few frames a
+    /// second, what the driver does for each draw is much of their cost.
+    #[allow(clippy::too_many_arguments)]
+    fn listed(&mut self, of: Of, layer: fn(&World) -> &Layer, seen: &[Seen], least: f64, [vertex, fragment]: [&'static str; 2], vertices: u32) {
+        let Some(world) = &self.show.world else { return };
+        let layer = layer(world);
+        self.listed.clear();
+        for s in seen {
+            let (from, count) = layer.tiles[s.tile];
+            let sizes = &layer.sizes[from as usize..(from + count) as usize];
+            self.listed.extend(from..from + sizes.partition_point(|v| *v as f64 * s.scale >= least) as u32);
+        }
+        let ids = std::mem::take(&mut self.listed);
+        let n = self.pack_indices(of, &ids);
+        self.listed = ids;
+        self.put(vertex, fragment, 0, n * vertices, ShadeBlend::Opaque);
+    }
+
+    /// Pack a slice of instance indices into `self.data`, four to a row.
     fn pack_indices(&mut self, of: Of, ids: &[u32]) -> u32 {
         self.here(of);
         for chunk in ids.chunks(4) {
@@ -343,6 +355,18 @@ impl Factory {
         }
     }
 
+    /// The second to draw. A step of a sixtieth would show in Economic's
+    /// longer frames: one of them would last two and the next one none.
+    fn now(&self) -> f64 {
+        if self.mode == Mode::Economic { self.time.min(LOOP - 1e-6) } else { self.tick as f64 / 60.0 }
+    }
+
+    /// The opening's rectangles on a picture of this size.
+    fn ink(&mut self, t: f64, [w, h]: [f64; 2], c: &Camera) {
+        let [line, ground, gold, blue, steel] = [colours::LINE, colours::GROUND, colours::GOLD, colours::BLUE, colours::STEEL].map(hex);
+        opening::draw(&mut self.ink, t, w, h, c.half, &opening::Palette { line, ground, gold, blue, steel }, self.mode == Mode::Economic);
+    }
+
     /// This frame's own rows of a kind start here.
     fn here(&mut self, of: Of) {
         self.data[BASES + of as usize / 4][of as usize % 4] = self.data.len() as f32;
@@ -352,12 +376,21 @@ impl Factory {
     /// `h` device pixels. Returns the size of its own pixels.
     fn frame(&mut self, w: u32, h: u32) -> u32 {
         use ShadeBlend::{Additive, Alpha, Opaque};
-        let t = self.tick as f64 / 60.0;
+        let t = self.now();
         let eco = self.mode == Mode::Economic;
-        let pixel = chunk(self.mode, t, w, h);
+        let inked = opening::shows(t) && !(16.25..59.12).contains(&t);
+        let mut pixel = chunk(self.mode, t, w, h);
+        if inked && pixel > 1 {
+            // Little enough of it is drawn whole, as the window's own.
+            let c = Camera::new(&self.show.route, t, w as f64 / h as f64);
+            self.ink(t, [w as f64, h as f64], &c);
+            if self.ink.len() <= FEW {
+                pixel = 1;
+            }
+        }
         let (w, h) = (w.div_ceil(pixel), h.div_ceil(pixel));
         let in_3d = (TILT..54.95).contains(&t);
-        let art = self.mode == Mode::Normal && in_3d;
+        let art = self.mode != Mode::Ultra && in_3d;
         // What is worth drawing is a matter of the picture's own rows, not
         // of the display's: 4K shows the same ones, larger.
         let q = if in_3d {
@@ -373,11 +406,10 @@ impl Factory {
         self.draws.clear();
         self.data.clear();
         if opening::shows(t) {
-            let [line, ground, gold, blue, steel] = [colours::LINE, colours::GROUND, colours::GOLD, colours::BLUE, colours::STEEL].map(hex);
-            opening::draw(&mut self.ink, t, w as f64, height, c.half, &opening::Palette { line, ground, gold, blue, steel }, eco);
+            self.ink(t, [w as f64, height], &c);
             // A few rectangles on a still ground are the window's own: only
             // what moves is drawn again, by it and by the desktop.
-            self.sparse = pixel == 1 && !(16.25..59.12).contains(&t) && self.ink.len() <= FEW;
+            self.sparse = inked && pixel == 1 && self.ink.len() <= FEW;
             if self.sparse {
                 return pixel;
             }
@@ -415,8 +447,7 @@ impl Factory {
         let carrier = t > 37.15 && t < 44.6;
         let want_near = hardware && t >= 26.6;
         let want_glow = self.show.world.is_some() && t > 21.3 && t < 53.7;
-        let glow_step = if eco { 2 } else { 1 };
-        self.cull_travellers(t, &c, w as f64, height, body, want_near, want_glow, glow_step);
+        self.cull_travellers(t, &c, w as f64, height, body, want_near, want_glow, 1);
         let mut near = 0;
         if hardware {
             let n = of(self.show.world.as_ref(), |w| w.wheels);
@@ -428,16 +459,15 @@ impl Factory {
                 self.data.extend(parts);
                 self.put("vs_courier", "fs_courier", 0, n * 24, Opaque);
             }
-            let (box_fs, box_min) = if eco { ("fs_box_eco", 5.2) } else { ("fs_box", 3.4) };
-            self.tiles(|w| &w.boxes, &seen_box, any.clone(), box_min, ["vs_box", box_fs], 12, Opaque);
-            if !eco {
-                self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
+            if eco {
+                self.listed(Of::BoxList, |w| &w.boxes, &seen, 4.0, ["vs_box_listed", "fs_box"], 12);
+            } else {
+                self.tiles(|w| &w.boxes, &seen_box, any.clone(), 3.4, ["vs_box", "fs_box"], 12, Opaque);
             }
+            self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
             let drum_min = if eco { 42.0 * q } else { 28.0 * q };
             self.tiles(|w| &w.drums, &seen_tile, any.clone(), drum_min, ["vs_drum", "fs_drum"], 72, Opaque);
-            if !eco {
-                self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
-            }
+            self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
             self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
             if want_near {
                 let ids = std::mem::take(&mut self.near_ids);
@@ -461,15 +491,9 @@ impl Factory {
                 return;
             }
             let fragment = if plan {
-                if eco {
-                    "fs_plan_bay_eco"
-                } else if t < 22.0 {
-                    "fs_plan_bay_build"
-                } else {
-                    "fs_plan_bay"
-                }
+                if t < 22.0 { "fs_plan_bay_build" } else { "fs_plan_bay" }
             } else if t < 51.25 {
-                if eco { "fs_bay_eco" } else { "fs_bay" }
+                "fs_bay"
             } else {
                 "fs_seal"
             };
@@ -487,10 +511,8 @@ impl Factory {
         if (16.4..53.6).contains(&t) {
             let [low, near_b] = if plan {
                 [inf; 2]
-            } else if eco {
-                [26.0 * q, inf]
             } else {
-                [14.0 * q, 48.0 * q]
+                [if eco { 26.0 } else { 14.0 } * q, 48.0 * q]
             };
             let belt_fs = if plan { "fs_plan_belt" } else { "fs_belt" };
             let belt_seen = if plan || eco { &seen_tile } else { &seen };
@@ -506,15 +528,16 @@ impl Factory {
             self.put_mode("vs_sky", "fs_sky", 0, 3, Opaque, false);
         }
         if hardware {
-            let card_min = if eco { 14.0 * q } else { 8.0 * q };
-            self.tiles(|w| &w.cards, &seen_tile, any.clone(), card_min, ["vs_card", "fs_card"], 4, Opaque);
-        }
-        if !eco {
-            self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
-            if t > 28.0 && t < 51.4 {
-                let n = of(self.show.world.as_ref(), |w| w.puffs);
-                self.put("vs_smoke", "fs_smoke", 0, n * 4, Alpha);
+            if eco {
+                self.listed(Of::CardList, |w| &w.cards, &seen, 10.0 * q, ["vs_card_listed", "fs_card"], 4);
+            } else {
+                self.tiles(|w| &w.cards, &seen_tile, any.clone(), 8.0 * q, ["vs_card", "fs_card"], 4, Opaque);
             }
+        }
+        self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
+        if t > 28.0 && t < 51.4 {
+            let n = of(self.show.world.as_ref(), |w| w.puffs);
+            self.put("vs_smoke", "fs_smoke", 0, n * 4, Alpha);
         }
         if t > 50.7 && t < 59.2 {
             let n = of(self.show.world.as_ref(), |w| w.crowd);
@@ -534,7 +557,7 @@ impl Factory {
             if t > 27.9 && t < 52.2 {
                 self.put("vs_aura", "fs_aura", 0, if carrier { 24 } else { 16 }, Additive);
             }
-            if !eco && t > 30.0 && t < 50.0 {
+            if t > 30.0 && t < 50.0 {
                 self.put("vs_chips", "fs_chips", 0, 240 * 4, Additive);
             }
             if t > 29.0 && t < 51.4 {
@@ -629,9 +652,9 @@ impl Module for Factory {
         }
         self.advance(f.dt);
         let pixel = self.frame(w as u32, h as u32);
-        let t = self.tick as f64 / 60.0;
+        let t = self.now();
         let depth = (TILT..54.95).contains(&t);
-        let viewport_scale = self.mode == Mode::Economic && pixel > 1;
+        let viewport_scale = false;
         let kept = self.show.world.as_ref().map(|w| &w.kept);
         if self.sparse
             || !f.canvas.shade_scene(
@@ -646,9 +669,7 @@ impl Module for Factory {
     fn rests(&self) -> f64 {
         // The opening holds briefly between beats, the mark holds until its
         // shutters fold, and the last square holds until it becomes the first
-        // line. Normal and Ultra run at 60 fps between holds; Economic paces
-        // each section to a steady divisor of 60 Hz so compositor and CPU cost
-        // scale down without uneven cadence.
+        // line.
         for (from, to) in [(1.33, 1.63), (6.74, 6.99), (56.46, 57.41), (59.21, LOOP + 0.35)] {
             if (from..to).contains(&self.time) {
                 return to - self.time;
@@ -657,16 +678,10 @@ impl Module for Factory {
         if self.time < 0.35 {
             return 0.35 - self.time;
         }
-        if self.mode == Mode::Economic {
-            return if (TILT..54.95).contains(&self.time) {
-                1.0 / 20.0 // 20 fps during 3D flight (1:3 on 60 Hz, 1:6 on 120 Hz)
-            } else if (24.4..TILT).contains(&self.time) {
-                1.0 / 10.0 // 10 fps during the slow plan dim-out
-            } else if (11.2..24.4).contains(&self.time) {
-                1.0 / 12.0 // 12 fps during dense army grid and blueprint zoom
-            } else {
-                1.0 / 15.0 // 15 fps during opening lines and closing mark
-            };
+        // What moves over black shows every step. The rest has enough going
+        // on to look right at half the display's frames.
+        if self.mode == Mode::Economic && (11.0..54.95).contains(&self.time) {
+            return HALF;
         }
         1.0 / 95.0
     }
@@ -678,7 +693,7 @@ impl Factory {
     fn plain(&self, f: &Frame) {
         let paint = |[r, g, b]: Rgb, a: f32| Color32([r, g, b, a].map(|v| (v * 255.0).round() as u8));
         f.canvas.rect_filled(f.rect, 0.0, paint(hex(colours::GROUND), 1.0));
-        let t = self.tick as f64 / 60.0;
+        let t = self.now();
         if opening::shows(t) {
             let k = f.pixel();
             for [[x, y, w, h], [r, g, b, a]] in &self.ink {
