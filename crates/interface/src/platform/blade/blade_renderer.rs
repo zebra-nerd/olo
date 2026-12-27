@@ -142,13 +142,14 @@ struct ShaderPolySpritesData {
 fn shaded_sprite(
     target: &Target,
     surface: &crate::PaintSurface,
+    pixel: u32,
     opacity: f32,
     globals: GlobalParams,
     s_sprite: gpu::Sampler,
     belt: &mut BufferBelt,
     gpu: &gpu::Context,
 ) -> ShaderPolySpritesData {
-    let (t_sprite, sprite) = target.sprite(surface, opacity);
+    let (t_sprite, sprite) = target.sprite(surface, pixel, opacity);
     // SAFETY: the same packed sprite as in an ordinary picture batch.
     let b_poly_sprites = unsafe { belt.alloc_typed(&[sprite], gpu) };
     ShaderPolySpritesData { globals, s_sprite, t_sprite, b_poly_sprites }
@@ -1403,11 +1404,11 @@ impl BladeRenderer {
                 PrimitiveBatch::Surfaces(surfaces) => {
                     for surface in surfaces {
                         match &surface.frame {
-                            crate::SurfaceFrame::Paint(_, opacity) => {
+                            crate::SurfaceFrame::Paint(picture, opacity) => {
                                 let target = &self.pictures.targets[next_picture];
                                 next_picture += 1;
                                 let mut draw = pass.with(&self.pipelines.poly_sprites);
-                                draw.bind(0, &shaded_sprite(target, surface, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
+                                draw.bind(0, &shaded_sprite(target, surface, picture.pixel, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
                                 each_part!(draw, draw.draw(0, 4, 0, 1));
                             }
                             crate::SurfaceFrame::Video(frame) => {
@@ -1634,6 +1635,7 @@ mod tests {
             scene.insert_primitive(paper(bounds, 0));
             let picture = ShadePicture {
                 shader: SHADER,
+                pixel: 1,
                 data: Box::new([[red, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]),
                 draws: Box::new([
                     ShadeDraw { vertex: "surface", fragment: "paint", count: 3, blend: ShadeBlend::Opaque },
@@ -1925,11 +1927,11 @@ impl OffscreenRenderer {
                 }
                 PrimitiveBatch::Surfaces(surfaces) => {
                     for surface in surfaces {
-                        if let crate::SurfaceFrame::Paint(_, opacity) = &surface.frame {
+                        if let crate::SurfaceFrame::Paint(picture, opacity) = &surface.frame {
                             let target = &self.pictures.targets[next_picture];
                             next_picture += 1;
                             let mut draw = pass.with(&self.pipelines.poly_sprites);
-                            draw.bind(0, &shaded_sprite(target, surface, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &gpu));
+                            draw.bind(0, &shaded_sprite(target, surface, picture.pixel, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &gpu));
                             draw.draw(0, 4, 0, 1);
                         }
                     }

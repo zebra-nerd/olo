@@ -1,7 +1,7 @@
 //! The screen saver modules of BeOS R5, redrawn for Olo: Blackness,
 //! BuyNow, Flip, Icons, Lens, Lissart, Message, Spiral, Spots, StringTheme
 //! and SuperString (the list in R5's ScreenSaver preferences), and Olo's
-//! own Night Shift, Orrery and Slipstream. Any of them can show the date and time.
+//! own Factory, Night Shift, Orrery and Slipstream. Any of them can show the date and time.
 //!
 //! A module draws a whole frame into a rect through a [`Canvas`], so the
 //! same code runs full screen in `olo-screensaver` and in the little
@@ -18,6 +18,7 @@ use std::{
 mod basic;
 mod clock_face;
 mod desktop;
+mod factory;
 pub mod geom;
 #[cfg(feature = "kit")]
 pub mod kit_canvas;
@@ -61,7 +62,12 @@ pub struct ShadeDraw {
 pub trait Canvas {
     /// Draw a scene in the device pixels of `r` with the supplied WGSL
     /// program. The caller draws a simpler version on a canvas without it.
-    fn shade(&self, _r: Rect, _shader: &'static str, _data: &[[f32; 4]], _draws: &[ShadeDraw]) -> bool {
+    fn shade(&self, r: Rect, shader: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
+        self.shade_pixels(r, 1, shader, data, draws)
+    }
+    /// The same with larger pixels: hard squares of `pixel` device pixels
+    /// to a side, from the middle of `r` out.
+    fn shade_pixels(&self, _r: Rect, _pixel: u32, _shader: &'static str, _data: &[[f32; 4]], _draws: &[ShadeDraw]) -> bool {
         false
     }
     fn rect_filled(&self, r: Rect, radius: f32, color: Color32);
@@ -241,6 +247,7 @@ impl Info {
 pub static MODULES: &[Info] = &[
     basic::BLACKNESS,
     basic::BUY_NOW,
+    factory::FACTORY,
     desktop::FLIP,
     basic::ICONS,
     desktop::LENS,
@@ -335,7 +342,7 @@ mod tests {
     #[test]
     fn modules_are_r5s() {
         let names: Vec<&str> = MODULES.iter().map(|m| m.name).collect();
-        assert_eq!(names, ["Blackness", "BuyNow", "Flip", "Icons", "Lens", "Lissart", "Message", "Night Shift", "Orrery", "Slipstream", "Spiral", "Spots", "StringTheme", "SuperString"]);
+        assert_eq!(names, ["Blackness", "BuyNow", "Factory", "Flip", "Icons", "Lens", "Lissart", "Message", "Night Shift", "Orrery", "Slipstream", "Spiral", "Spots", "StringTheme", "SuperString"]);
         assert!(find("SuperString").is_some_and(|m| m.about == "SuperString, by Jon Watte"));
         assert_eq!(find("Olo").unwrap().name, "Orrery");
     }
@@ -373,7 +380,7 @@ mod tests {
     struct Count(std::cell::Cell<usize>, std::cell::RefCell<Vec<Shaded>>, std::cell::RefCell<Vec<String>>, bool, f32);
 
     impl Canvas for Count {
-        fn shade(&self, _: Rect, source: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
+        fn shade_pixels(&self, _: Rect, _: u32, source: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
             // A broken shader would take down both Preferences and the
             // full screen saver. Validate as Blade does before binding.
             use naga::{

@@ -1104,6 +1104,8 @@ impl<'a> Painter<'a> {
     /// vertex_index and one read-only storage array of vec4f named b_scene.
     /// The top left of the picture is fragment position (0, 0). Depth
     /// runs from 0 (near) to 1. The opaque result uses sRGB colours.
+    /// With a `pixel` over 1 it is drawn that many times smaller and
+    /// enlarged in hard squares, which costs the GPU a fraction.
     pub fn paint_shaded(&mut self, bounds: Bounds<Pixels>, picture: std::sync::Arc<crate::ShadePicture>) {
         let scale = self.scale_factor();
         let mut bounds = bounds.scale(scale);

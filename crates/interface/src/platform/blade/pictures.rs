@@ -3,7 +3,7 @@
 //! The shader sees pixels relative to the picture even if the window
 //! clips it, moves it, or redraws only part of it.
 
-use crate::{AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, DevicePixels, PaintSurface, PolychromeSprite, Scene, ShadeBlend, ShadeDraw, ShadePicture, SurfaceFrame, TileId, size};
+use crate::{AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, DevicePixels, PaintSurface, PolychromeSprite, ScaledPixels, Scene, ShadeBlend, ShadeDraw, ShadePicture, SurfaceFrame, TileId, size};
 use blade_graphics as gpu;
 use blade_util::BufferBelt;
 
@@ -91,20 +91,29 @@ impl Target {
 
     /// Bind the whole texture directly. Only the tile bounds reach the
     /// sampler. The normal image pipeline handles clipping and gamut.
-    pub(super) fn sprite(&self, surface: &PaintSurface, opacity: f32) -> (gpu::TextureView, PolychromeSprite) {
+    /// Larger pixels fill the bounds from the middle: what is over at the
+    /// edges is cut evenly.
+    pub(super) fn sprite(&self, surface: &PaintSurface, pixel: u32, opacity: f32) -> (gpu::TextureView, PolychromeSprite) {
         let tile = AtlasTile {
             texture_id: AtlasTextureId { index: 0, kind: AtlasTextureKind::Polychrome },
             tile_id: TileId(0),
             padding: 0,
             bounds: Bounds { origin: Default::default(), size: size(DevicePixels(self.extent.width as i32), DevicePixels(self.extent.height as i32)) },
         };
+        let mut bounds = surface.bounds;
+        if pixel > 1 {
+            let whole = size(self.extent.width * pixel, self.extent.height * pixel).map(|v| ScaledPixels(v as f32));
+            bounds.origin.x -= ((whole.width - bounds.size.width) / 2.0).floor();
+            bounds.origin.y -= ((whole.height - bounds.size.height) / 2.0).floor();
+            bounds.size = whole;
+        }
         let sprite = PolychromeSprite {
             order: surface.order,
-            nearest: 0,
+            nearest: u32::from(pixel > 1),
             grayscale: false,
             opacity,
-            bounds: surface.bounds,
-            content_mask: surface.content_mask.clone(),
+            bounds,
+            content_mask: ContentMask { bounds: surface.content_mask.bounds.intersect(&surface.bounds) },
             corner_radii: Default::default(),
             tile,
         };
@@ -127,7 +136,8 @@ impl Pictures {
         let mut slot = 0;
         for surface in &scene.surfaces {
             if let SurfaceFrame::Paint(picture, _) = &surface.frame {
-                let extent = gpu::Extent { width: surface.bounds.size.width.0 as u32, height: surface.bounds.size.height.0 as u32, depth: 1 };
+                let [width, height] = [surface.bounds.size.width, surface.bounds.size.height].map(|v| (v.0 as u32).div_ceil(picture.pixel.max(1)));
+                let extent = gpu::Extent { width, height, depth: 1 };
                 if slot == self.targets.len() {
                     self.targets.push(Target::new(gpu, encoder, extent));
                 } else if self.targets[slot].extent != extent {

@@ -2028,6 +2028,10 @@ pub struct ShadeDraw {
 #[derive(Debug)]
 pub struct ShadePicture {
     pub shader: &'static str,
+    /// Device pixels to a side of one of its own: 1 draws at the
+    /// display's resolution, more draws fewer pixels and shows them as
+    /// hard squares.
+    pub pixel: u32,
     pub data: Box<[[f32; 4]]>,
     pub draws: Box<[ShadeDraw]>,
 }

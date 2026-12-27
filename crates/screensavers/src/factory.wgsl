@@ -1,0 +1,1212 @@
+// A factory seen from every distance: a flat plan, a street, and the mark
+// on its roofs. The first rows of b_scene are the frame's (Head in
+// factory.rs writes them in this order); the instances of each kind follow.
+// Lengths are in units of the plan. Colours are sRGB.
+var<storage, read> b_scene: array<vec4<f32>>;
+
+const INK = vec3f(11.0, 13.0, 20.0) / 255.0;
+const YEL = vec3f(1.0, 199.0 / 255.0, 0.0);
+const GONE = vec4f(2.0, 2.0, 2.0, 1.0);
+const TAU = 6.2831853;
+
+fn now() -> f32 { return b_scene[4].w; }
+fn eye() -> vec3f { return b_scene[4].xyz; }
+fn px() -> vec2f { return b_scene[5].xy; }
+fn reach() -> f32 { return b_scene[5].z; }
+fn deep() -> f32 { return b_scene[5].w; }
+fn mono() -> f32 { return b_scene[6].x; }
+fn near() -> f32 { return b_scene[6].y; }
+fn focal() -> f32 { return b_scene[6].z; }
+fn body() -> f32 { return b_scene[6].w; }
+fn art() -> bool { return b_scene[7].x > 0.5; }
+fn back() -> f32 { return b_scene[7].y; }
+fn luck() -> f32 { return b_scene[7].z; }
+fn street() -> f32 { return b_scene[7].w; }
+fn gates() -> f32 { return b_scene[8].x; }
+fn level() -> bool { return b_scene[8].y > 0.5; }
+fn mist() -> f32 { return b_scene[8].z; }
+fn dark() -> f32 { return b_scene[8].w; }
+fn relit() -> f32 { return b_scene[9].x; }
+fn aspect() -> f32 { return b_scene[9].y; }
+fn face() -> vec2f { return b_scene[9].zw; }
+fn pool() -> vec3f { return b_scene[10].xyz; }
+fn pose() -> vec4f { return b_scene[11]; }
+fn ground() -> vec3f { return b_scene[12].xyz; }
+fn sky() -> vec3f { return b_scene[13].xyz; }
+fn hot() -> vec3f { return b_scene[14].xyz; }
+fn core() -> vec3f { return b_scene[15].xyz; }
+fn freight() -> vec3f { return b_scene[16].xyz; }
+fn white() -> vec3f { return b_scene[17].xyz; }
+fn plate() -> vec3f { return b_scene[18].xyz; }
+fn blue() -> vec3f { return b_scene[19].xyz; }
+fn steel() -> vec3f { return b_scene[20].xyz; }
+fn edge() -> vec3f { return b_scene[21].xyz; }
+fn ring(i: u32) -> vec4f { return b_scene[22u + i]; }
+const SWATCH = 26u;
+fn base(i: u32) -> u32 { return u32(b_scene[54u + i / 4u][i % 4u]); }
+
+fn clip(p: vec3f) -> vec4f { return b_scene[0] * p.x + b_scene[1] * p.y + b_scene[2] * p.z + b_scene[3]; }
+fn depth(p: vec3f) -> f32 { return b_scene[0].w * p.x + b_scene[1].w * p.y + b_scene[2].w * p.z + b_scene[3].w; }
+fn corner(i: u32) -> vec2f {
+    return vec2f(select(-1.0, 1.0, i == 1u || i == 2u || i == 4u), select(-1.0, 1.0, i == 2u || i >= 4u));
+}
+// Whole device pixels while the plan is flat.
+fn snap(q: vec4f) -> vec4f {
+    if now() > 26.0 { return q; }
+    return vec4f((round((q.xy / q.w * 0.5 + 0.5) * px()) * 2.0 / px() - 1.0) * q.w, q.zw);
+}
+fn sprite(q: vec4f, c: vec2f, size: f32) -> vec4f { return vec4f(q.xy + c * size / px() * q.w, q.zw); }
+fn ease(v: f32) -> f32 { let x = saturate(v); return x * x * (3.0 - 2.0 * x); }
+fn fmod(a: f32, b: f32) -> f32 { return a - b * floor(a / b); }
+fn line(d: f32, w: f32) -> f32 { return saturate(0.5 - d / w); }
+fn hash(v: vec2f) -> f32 {
+    var p = fract(v * vec2f(0.1031, 0.1130));
+    p += dot(p, p.yx + 33.33);
+    return fract((p.x + p.y) * p.x * 7.13 + p.y);
+}
+fn turn(p: vec2f, a: f32) -> vec2f { let c = cos(a); let s = sin(a); return vec2f(c * p.x - s * p.y, s * p.x + c * p.y); }
+fn faced(p: vec2f) -> vec2f { let f = face(); return vec2f(f.x * p.x + f.y * p.y, f.x * p.y - f.y * p.x); }
+fn grown(height: f32, rise: f32, rise_for: f32) -> f32 { return height * ease((now() - rise) / rise_for); }
+
+// ------------------------------------------------------------ light and air
+fn unlit(p: vec2f) -> f32 { return dark() * smoothstep(0.0, 9.0, length(p - vec2f(16.0, -14.0)) - relit()); }
+fn haziness(p: vec3f) -> f32 {
+    let z = max(0.0, dot(eye() - p, -vec3f(b_scene[0].w, b_scene[1].w, b_scene[2].w)) - reach() * 0.72 - 3.0);
+    let k = z * mist() / (33.0 + reach() * 0.40);
+    return deep() * k * k / (k * k + 1.0);
+}
+// Cool skylight and long diagonal shadows. The key tracks the avenue during
+// the dive, then travels across the roofs as the lens pulls out.
+fn haze(c: vec3f, p: vec3f) -> vec3f {
+    let t = now();
+    let x = p.x - street();
+    let z = p.z;
+    let avenue = 1.0 / (1.0 + x * x * 0.047);
+    let key = sin((x + z * 0.53) * 0.108 + t * 0.47);
+    let wash = 1.0 - smoothstep(26.5, 27.65, t - min(length(p.xz), 190.0) * 0.014);
+    let q = p.xz - pool().xy;
+    let light = 0.35 + 0.25 * smoothstep(0.0, 13.0, p.y) + 0.46 * smoothstep(0.14, 0.64, key) + 0.36 * avenue + 0.3 * pool().z / (1.0 + dot(q, q) * 0.006);
+    var lit = c * mix(vec3f(1.0), vec3f(0.78, 0.94, 1.11) * light, deep());
+    lit += blue() * 0.16 * deep() * max(0.0, key) * saturate(p.y / 14.0);
+    // Pools of blue on the road beneath the gates.
+    let dz = abs(fmod(z + 16.0, 32.0) - 16.0);
+    let glare = gates() * avenue / (1.0 + dz * dz * 0.11) * smoothstep(-74.0, -62.0, z) * (1.0 - smoothstep(33.0, 44.0, z));
+    lit += deep() * blue() * (0.11 + 0.75 * c.b) * glare * (1.0 - smoothstep(1.0, 5.0, p.y));
+    lit *= 1.0 - 0.9 * unlit(p.xz);
+    let fog = mix(ground(), sky(), 0.42);
+    return mix(mix(lit, fog, haziness(p)), ground(), max(wash * 0.93, mono()));
+}
+fn ware(k: f32) -> vec3f {
+    if k < 0.5 { return mix(white(), steel(), 0.3); }
+    if k < 1.5 { return freight(); }
+    if k < 2.5 { return blue() * 1.2; }
+    return mix(white(), steel(), 0.55);
+}
+fn lamp(n: vec3f) -> f32 {
+    if n.y > 0.5 { return 1.0; }
+    if n.y < -0.5 { return 0.2; }
+    if n.x > 0.5 { return 0.68; }
+    if n.x < -0.5 { return 0.32; }
+    return select(0.26, 0.5, n.z > 0.5);
+}
+
+// ------------------------------------------------------------ pixel art
+// Few colours and an ordered dither. Solids take the nearest colour,
+// what is see-through becomes a stipple, and light comes in four steps.
+const BAYER = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+fn bayer(p: vec4f) -> f32 {
+    let i = vec2u(p.xy) & vec2u(3u);
+    var k = BAYER;
+    return (k[i.y * 4u + i.x] + 0.5) / 16.0;
+}
+fn nearest(v: vec3f) -> vec3f {
+    let c = saturate(v);
+    var best = 99.0;
+    var r = c;
+    for (var i = 0u; i < 28u; i++) {
+        let s = b_scene[SWATCH + i].xyz;
+        let d = (c - s) * vec3f(1.2, 1.6, 1.0);
+        let k = dot(d, d);
+        if k < best { best = k; r = s; }
+    }
+    return r;
+}
+fn solid(c: vec3f, p: vec4f) -> vec4f {
+    if !art() { return vec4f(c, 1.0); }
+    if distance(c, INK) < 0.02 { return vec4f(INK, 1.0); }
+    return vec4f(nearest(c + (bayer(p) - 0.5) * 0.05), 1.0);
+}
+fn light(c: vec3f, p: vec4f) -> vec4f {
+    return vec4f(floor(max(c - 0.09, vec3f(0.0)) * 1.1 * 4.0 + bayer(p)) / 4.0, 1.0);
+}
+fn veil(c: vec3f, a: f32, p: vec4f) -> vec4f { return vec4f(nearest(c), step(bayer(p), a)); }
+
+// ------------------------------------------------------------ shapes
+struct Cube { at: vec3f, n: vec3f }
+fn cube(axis: u32, side: f32, i: u32) -> Cube {
+    let c = corner(i);
+    var out: Cube;
+    if axis == 0u { out.at = vec3f(side, c.x * side, c.y); out.n = vec3f(side, 0.0, 0.0); }
+    else if axis == 1u { out.at = vec3f(c.y, side, c.x * side); out.n = vec3f(0.0, side, 0.0); }
+    else { out.at = vec3f(c.x * side, c.y, side); out.n = vec3f(0.0, 0.0, side); }
+    return out;
+}
+// Top, the four sides, then the bottom.
+fn any_face(f: u32, i: u32) -> Cube {
+    switch f {
+        case 0u: { return cube(1u, 1.0, i); }
+        case 1u: { return cube(0u, 1.0, i); }
+        case 2u: { return cube(0u, -1.0, i); }
+        case 3u: { return cube(2u, 1.0, i); }
+        case 4u: { return cube(2u, -1.0, i); }
+        default: { return cube(1u, -1.0, i); }
+    }
+}
+
+// ------------------------------------------------------------ the sky
+struct Sky { @builtin(position) at: vec4f, @location(0) q: vec2f }
+@vertex fn vs_sky(@builtin(vertex_index) i: u32) -> Sky {
+    let q = vec2f(select(-1.0, 3.0, i == 1u), select(-1.0, 3.0, i == 2u));
+    return Sky(vec4f(q, 0.99999, 1.0), q);
+}
+@fragment fn fs_sky(v: Sky) -> @location(0) vec4f {
+    if now() <= 26.25 || now() >= 54.6 { return vec4f(ground(), 1.0); }
+    let right = b_scene[59].xyz;
+    let up = b_scene[60].xyz;
+    let d = normalize(right * v.q.x * aspect() / focal() + up * v.q.y / focal() - b_scene[61].xyz);
+    let far = mix(ground(), sky(), 0.42);
+    var c: vec3f;
+    if d.y > -0.0001 { c = mix(ground() * 0.36, far, exp(-max(d.y, 0.0) * 5.0)); }
+    else { c = mix(ground(), far, haziness(eye() + d * (eye().y / -d.y))); }
+    let beam = mix(sky() * 1.2, blue(), smoothstep(0.35, 0.6, sky().b - sky().r));
+    let x = d.x + 0.11;
+    c += beam * 0.2 * exp(-x * x * 12.0 - d.y * d.y * 60.0);
+    return solid(mix(ground(), c, deep() * (1.0 - mono())), v.at);
+}
+
+// ------------------------------------------------------------ machines
+struct Panel {
+    @builtin(position) at: vec4f,
+    @location(0) @interpolate(flat) n: vec3f,
+    @location(1) p: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) @interpolate(flat) size: vec2f,
+    // Seed, top, whether it is rising, and where its lamps are in their beat.
+    @location(4) @interpolate(flat) a: vec4f,
+    @location(5) gain: vec3f,
+    @location(6) bias: vec3f,
+    @location(7) @interpolate(flat) paint: f32,
+}
+@vertex fn vs_box(@builtin(vertex_index) id: u32) -> Panel {
+    var v: Panel;
+    v.at = GONE;
+    let r = base(0u) + id / 18u * 4u;
+    let j = id % 18u;
+    let a0 = b_scene[r];
+    let a1 = b_scene[r + 1u];
+    let a2 = b_scene[r + 2u];
+    let a3 = b_scene[r + 3u];
+    let t = now();
+    let slab = a1.z < 0.0;
+    var lo = a1.x;
+    var h = a1.y;
+    if !slab { h = grown(a1.z, a2.z, a2.w) + select(0.0, 0.03, a3.x == 1.0); }
+    var top = a1.y;
+    if !slab { top = min(max(0.2, a1.y), h); }
+    // The shaft under the small gear of a great ring.
+    if a2.x == 26.1 { top = a1.y * ease((t - a2.z) / a2.w * 1.74 - 0.36); }
+    if t < a2.x || top <= lo { return v; }
+    if a3.y > 0.0 {
+        let k = fract(t * a3.z + a3.w);
+        let m = a3.y * select(1.0 - ease((k - 0.12) / 0.7), k / 0.12, k < 0.12);
+        lo += (a3.y - m) * ease(h - a1.y);
+        top += (a3.y - m) * ease(h - a1.y);
+    }
+    // The top and the two sides towards the eye.
+    let f = j / 6u;
+    var c: Cube;
+    if f == 0u { c = cube(1u, 1.0, j % 6u); }
+    else if f == 1u { c = cube(0u, select(-1.0, 1.0, eye().x > a0.x), j % 6u); }
+    else { c = cube(2u, select(-1.0, 1.0, eye().z > a0.y), j % 6u); }
+    let s = vec3f(a0.z * 2.0, top - lo, a0.w * 2.0);
+    let l = (c.at * 0.5 + 0.5) * s;
+    v.p = vec3f(a0.x + c.at.x * a0.z, lo + l.y, a0.y + c.at.z * a0.w);
+    v.n = c.n;
+    if f == 0u { v.uv = l.xz; v.size = s.xz; }
+    else if f == 1u { v.uv = l.zy; v.size = s.zy; }
+    else { v.uv = l.xy; v.size = s.xy; }
+    v.a = vec4f(a1.w, h, step(a2.z, t) * (1.0 - smoothstep(0.9, 1.0, (t - a2.z) / a2.w)), a3.w);
+    v.bias = haze(vec3f(0.0), v.p);
+    v.gain = haze(vec3f(1.0), v.p) - v.bias;
+    v.paint = a3.x;
+    v.at = clip(v.p);
+    return v;
+}
+@fragment fn fs_box(v: Panel) -> @location(0) vec4f {
+    let t = now();
+    let fw = max(fwidth(v.uv), vec2f(1e-5));
+    let roof = v.n.y > 0.5;
+    let s = v.a.x;
+    let e = min(v.uv, v.size - v.uv) / fw;
+    let ed = min(e.x, e.y);
+    let room = smoothstep(3.0, 14.0, min(v.size.x / fw.x, v.size.y / fw.y));
+    var c: vec3f;
+    if v.paint > 2.5 { c = mix(plate(), steel(), 0.25 + 0.3 * s); }
+    else if v.paint > 1.5 {
+        let st = step(0.5, fract((v.uv.x + v.uv.y) * 2.6));
+        c = mix(steel() * 0.54, mix(INK, white() * 0.56, st), 1.0 - smoothstep(0.2, 0.5, (fw.x + fw.y) * 2.0));
+    }
+    else if s < 0.5 { c = mix(plate(), steel(), s * 2.0); }
+    else if s < 0.72 { c = steel(); }
+    else if s < 0.94 { c = blue(); }
+    else { c = white(); }
+    let detail = 1.0 - smoothstep(0.02, 0.07, max(fw.x, fw.y));
+    var col = c * lamp(v.n);
+    if v.paint < 0.5 && detail > 0.01 {
+        let cell = max(v.size / max(floor(v.size / select(0.5, 0.62, roof)), vec2f(1.0)), vec2f(0.01));
+        let g = abs(fract(v.uv / cell + 0.5) - 0.5) * cell;
+        let seam = 1.0 - smoothstep(0.012, 0.03, min(g.x, g.y));
+        let r = hash(floor(v.uv / cell) + floor(s * 977.0) + v.n.xz * 31.0);
+        col *= 1.0 - 0.38 * seam * detail;
+        let q = fract(v.uv / cell) - 0.5;
+        // A vent, or a lamp.
+        if r > 0.72 && max(abs(q.x), abs(q.y)) < 0.32 { col *= mix(1.0, 0.55 + 0.3 * step(0.5, fract(q.y * 7.0)), detail); }
+        if !roof && r < 0.13 && length(q * cell) < 0.055 { col = mix(col, mix(hot(), vec3f(0.6, 0.85, 1.0), step(0.05, r)) * 1.2, detail); }
+    }
+    if !roof {
+        col *= mix(0.42, 1.0, saturate(v.p.y / 3.5));
+        // Light wells, and small recessed windows just beneath the coping.
+        let pane = step(0.17, fract(v.uv.x * 3.1)) * step(fract(v.uv.x * 1.55), 0.84);
+        let down = v.size.y - v.uv.y;
+        let ribbon = smoothstep(0.1, 0.14, down) * (1.0 - smoothstep(0.19, 0.24, down));
+        col += mix(blue(), edge(), s) * ribbon * pane * step(0.72, v.size.y);
+        if v.p.y > 4.0 && v.size.y > 1.0 {
+            let strip = 1.0 - smoothstep(0.025, 0.065 + fw.x, min(v.uv.x, v.size.x - v.uv.x));
+            col += mix(blue(), edge(), s) * strip * (0.22 + 0.5 * step(0.74, s));
+        }
+    }
+    let flicker = 0.8 + 0.2 * sin(t * 7.0 + v.a.w * 40.0) * sin(t * 3.1 + v.a.w * 17.0);
+    if v.paint > 0.5 && v.paint < 1.5 {
+        let m = min(v.uv, v.size - v.uv) / v.size;
+        col = mix(hot(), core(), smoothstep(0.0, 0.5, min(m.x, m.y)) * flicker) * (1.15 + 0.45 * flicker);
+    } else {
+        col = mix(col, edge(), (1.0 - smoothstep(0.6, 1.6, ed)) * select(0.2, 0.42, roof) * room);
+    }
+    var glow = 0.8 * exp(-max(v.a.y - v.p.y, 0.0) * 4.5);
+    if roof { glow = 0.7 * step(v.a.y - v.p.y, 0.04) * (1.0 - smoothstep(0.6, 2.2, ed)) * room; }
+    return solid(v.bias + v.gain * mix(col, blue() * 1.36, v.a.z * glow), v.at);
+}
+
+// ------------------------------------------------------------ gears
+struct Gear {
+    @builtin(position) at: vec4f,
+    @location(0) p: vec3f,
+    @location(1) l: vec2f,
+    @location(2) @interpolate(flat) axle: vec3f,
+    // Seed, hole, tooth, teeth.
+    @location(3) @interpolate(flat) g: vec4f,
+    // 0 its face, 1 its wall, 2 a face drawn whole by the fragments.
+    @location(4) @interpolate(flat) part: f32,
+}
+// A tooth's corners: where in it, how far out (hole, root, tip), how high.
+const TOOTH = array<vec3f, 36>(
+    vec3f(0.0, 0.0, 1.0), vec3f(0.5, 0.0, 1.0), vec3f(0.5, 1.0, 1.0), vec3f(0.0, 1.0, 1.0),
+    vec3f(0.5, 0.0, 1.0), vec3f(1.0, 0.0, 1.0), vec3f(1.0, 1.0, 1.0), vec3f(0.5, 1.0, 1.0),
+    vec3f(0.0, 1.0, 1.0), vec3f(0.5, 1.0, 1.0), vec3f(0.37, 2.0, 1.0), vec3f(0.13, 2.0, 1.0),
+    vec3f(0.0, 0.0, 0.0), vec3f(0.5, 0.0, 0.0), vec3f(0.5, 0.0, 1.0), vec3f(0.0, 0.0, 1.0),
+    vec3f(0.5, 0.0, 0.0), vec3f(1.0, 0.0, 0.0), vec3f(1.0, 0.0, 1.0), vec3f(0.5, 0.0, 1.0),
+    vec3f(0.0, 1.0, 0.0), vec3f(0.13, 2.0, 0.0), vec3f(0.13, 2.0, 1.0), vec3f(0.0, 1.0, 1.0),
+    vec3f(0.13, 2.0, 0.0), vec3f(0.37, 2.0, 0.0), vec3f(0.37, 2.0, 1.0), vec3f(0.13, 2.0, 1.0),
+    vec3f(0.37, 2.0, 0.0), vec3f(0.5, 1.0, 0.0), vec3f(0.5, 1.0, 1.0), vec3f(0.37, 2.0, 1.0),
+    vec3f(0.5, 1.0, 0.0), vec3f(1.0, 1.0, 0.0), vec3f(1.0, 1.0, 1.0), vec3f(0.5, 1.0, 1.0));
+fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
+    var out: Gear;
+    out.at = GONE;
+    let g0 = b_scene[r0];
+    let g1 = b_scene[r0 + 1u];
+    let g2 = b_scene[r0 + 2u];
+    let g3 = b_scene[r0 + 3u];
+    let t = now();
+    if t < g3.w + 0.5 { return out; }
+    let o = g2.x;
+    let ao = abs(o);
+    var h = g0.y;
+    if g3.x >= 0.0 { h = grown(g3.x, g3.y, g3.z); }
+    var grow: f32;
+    var y = g0.y;
+    var th = g1.w;
+    if ao < 0.5 {
+        grow = ease((t - g3.w - 0.5) * 1.6);
+        if g2.y == 0.0 {
+            grow = 1.0;
+            if h <= y { return out; }
+            th = min(th, h - y);
+        } else if g3.x > 0.0 { y = min(y, max(0.22, h) + 0.01 * y); }
+    } else {
+        grow = ease((h - y) / max(0.6, g0.w * 0.5));
+        if g3.w == 26.1 { grow = ease((t - g3.y) / g3.z * 1.74 - 0.36); }
+    }
+    if grow <= 0.0 { return out; }
+    let spin = g1.y + g1.z * t;
+    let tip = g0.w + g2.y * 0.5;
+    var c: vec2f;
+    if part > 1.5 {
+        c = v.xy * tip * grow;
+        out.l = turn(v.xy * tip / g0.w, -spin);
+    } else {
+        var r = tip;
+        if v.y < 0.5 { r = g0.w * g2.z; } else if v.y < 1.5 { r = g0.w - g2.y * 0.62; }
+        let raw = (k + v.x) * TAU / g1.x;
+        c = vec2f(cos(raw + spin), sin(raw + spin)) * r * grow;
+        out.l = vec2f(cos(raw), sin(raw)) * r / g0.w;
+    }
+    let sg = select(1.0, -1.0, o < 0.0);
+    let ax = v.z * th * sg;
+    var p: vec3f;
+    if ao < 0.5 { p = vec3f(c.x, ax, c.y); out.axle = vec3f(0.0, sg, 0.0); }
+    else if ao < 1.5 { p = vec3f(c.x, c.y, ax); out.axle = vec3f(0.0, 0.0, sg); }
+    else { p = vec3f(ax, c.y, c.x); out.axle = vec3f(sg, 0.0, 0.0); }
+    out.p = vec3f(g0.x, y, g0.z) + p;
+    out.g = vec4f(g2.w, g2.z, g2.y, g1.x);
+    out.part = part;
+    out.at = clip(out.p);
+    return out;
+}
+fn fan(i: u32) -> u32 { return select(i, select(2u, 3u, i == 5u), i >= 4u) * u32(i != 3u); }
+@vertex fn vs_ring(@builtin(vertex_index) id: u32) -> Gear {
+    let j = id % 54u;
+    var tooth = TOOTH;
+    return gear(base(1u) + id / 1512u * 4u, f32(id % 1512u / 54u), tooth[j / 6u * 4u + fan(j % 6u)], select(0.0, 1.0, j >= 18u));
+}
+@vertex fn vs_drum(@builtin(vertex_index) id: u32) -> Gear {
+    let j = id % 12u;
+    let c = corner(j % 6u) * 0.5 + 0.5;
+    let wall = j >= 6u;
+    return gear(base(2u) + id / 144u * 4u, f32(id % 144u / 12u), select(vec3f(c.x, c.y, 1.0), vec3f(c.x, 1.0, c.y), wall), select(0.0, 1.0, wall));
+}
+@vertex fn vs_card(@builtin(vertex_index) id: u32) -> Gear {
+    return gear(base(3u) + id / 6u * 4u, 0.0, vec3f(corner(id % 6u), 1.0), 2.0);
+}
+@fragment fn fs_gear(v: Gear) -> @location(0) vec4f {
+    let t = now();
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    let slope = cross(dpdx(v.p), dpdy(v.p));
+    if v.p.y < -0.01 { discard; }
+    let top = v.part < 0.5 || v.part > 1.5;
+    let drum = v.g.z == 0.0;
+    let s = v.g.x;
+    let a = atan2(v.l.y, v.l.x) / TAU;
+    var n = v.axle;
+    if v.part > 1.5 {
+        let m = 2.0 / v.g.w;
+        let q = fract(a * v.g.w);
+        let rim = 1.0 - 0.62 * m + 1.12 * m * saturate(min(q, 0.5 - q) / 0.13);
+        if saturate((rim - r) / f + 0.5) * saturate((r - v.g.y) / f + 0.5) < 0.5 { discard; }
+    }
+    if top && !drum && v.g.y < 0.5 {
+        let big = v.g.w > 13.0;
+        let q = select(5.0, 6.0, big);
+        let b = abs(fract(a * q) - 0.5) / q * TAU * r;
+        if r > 0.3 && r < 0.72 {
+            if big { if b < 0.5 * TAU / q * r - 0.075 { discard; } }
+            else if length(vec2f(b, r - 0.52)) < 0.15 { discard; }
+        }
+    }
+    var c: vec3f;
+    if drum {
+        if s < 0.35 { c = steel(); } else if s < 0.6 { c = mix(steel(), white(), 0.5); } else if s < 0.85 { c = white() * 0.85; } else { c = blue(); }
+    } else {
+        if s < 0.43 { c = mix(steel(), white(), 0.48); } else if s < 0.53 { c = freight() * 0.88; } else if s < 0.81 { c = blue(); } else { c = steel() * 1.2; }
+    }
+    if !top {
+        n = normalize(slope);
+        if dot(n, eye() - v.p) < 0.0 { n = -n; }
+    }
+    var shine: f32;
+    if top { shine = lamp(v.axle) * 0.25 + 0.72; } else { shine = 0.28 + 0.5 * saturate(dot(n, normalize(vec3f(0.75, 0.35, 0.5)))); }
+    if drum {
+        if top { shine = 0.95; } else { shine *= mix(0.6, 1.0, saturate(v.p.y / 3.0)) * (1.0 - 0.22 * step(0.93, fract(v.p.y * 1.1))); }
+    }
+    var col = c * shine;
+    if top {
+        var dim = smoothstep(0.86, 0.86 + f * 2.0, r);
+        if !drum { dim = max(1.0 - smoothstep(f, f * 2.5, abs(r - 0.8)), step(r, 0.24) * step(0.2, 1.0 - v.g.y)); }
+        col = mix(col, col * 0.55, dim * 0.8);
+    }
+    if v.g.y > 0.7 {
+        // Blue enamel. Running lights, machined lips, a broken gauge and
+        // countersunk bolts turn with the ring.
+        let metal = mix(plate(), edge(), saturate(n.y * 0.6 + 0.32 + n.x * 0.3));
+        col = metal * 0.68;
+        if top {
+            let z = abs(fract(a * 112.0) - 0.5);
+            col = mix(blue() * 0.47, blue() * 1.38, saturate((v.p.y - 1.0) / 12.0));
+            col += vec3f(0.54, 0.70, 1.0) * pow(saturate(0.5 + 0.5 * cos(a * 12.566 + t * 0.43)), 6.0) * 0.43;
+            col = mix(col, plate(), line(abs(r - 0.906) - 0.016, f));
+            col = mix(col, metal * 0.76, line(abs(r - 0.77) - 0.011, f));
+            col += edge() * line(abs(r - 0.79) - 0.004, f);
+            col += white() * line(abs(r - 0.738) - 0.007, f) * 1.45;
+            col += white() * line(abs(r - 0.906) - 0.005, f) * step(z, 0.24);
+            let bolt = length(vec2f(abs(fract(a * 28.0 + 0.25) - 0.5) * 0.188, r - 0.841));
+            col = mix(col, edge(), line(bolt - 0.014, f));
+            col = mix(col, plate(), line(bolt - 0.011, f));
+            col += white() * 0.65 * line(bolt - 0.006, f);
+        }
+    }
+    return solid(haze(col, v.p), v.at);
+}
+
+// ------------------------------------------------------------ belts, wares, arms
+struct Belt {
+    @builtin(position) at: vec4f,
+    @location(0) p: vec3f,
+    @location(1) q: vec2f,
+    @location(2) @interpolate(flat) n: vec3f,
+    // Half its width, its speed, and what it carries on each side.
+    @location(3) @interpolate(flat) a: vec4f,
+    // Its wares are painted on it.
+    @location(4) @interpolate(flat) far: f32,
+}
+fn belt(r: u32, c: Cube, far: f32) -> Belt {
+    var v: Belt;
+    v.at = GONE;
+    let l0 = b_scene[r];
+    let l1 = b_scene[r + 1u];
+    let l2 = b_scene[r + 2u];
+    let u = saturate((now() - l1.z) / l1.w);
+    if u <= 0.0 { return v; }
+    let len = distance(l0.xy, l0.zw);
+    let d = (l0.zw - l0.xy) / len;
+    let n = vec2f(-d.y, d.x);
+    let on = (c.at.z * 0.5 + 0.5) * len * u;
+    let q = l0.xy + d * on + n * c.at.x * l1.y;
+    v.p = vec3f(q.x, l1.x - select(0.14, 0.0, c.at.y > 0.0), q.y);
+    v.q = vec2f(c.at.x * l1.y, on);
+    v.a = vec4f(l1.y, l2.x, l2.zw);
+    v.far = far;
+    if c.n.y != 0.0 { v.n = c.n; } else if c.n.x != 0.0 { v.n = vec3f(n.x, 0.0, n.y) * c.n.x; } else { v.n = vec3f(d.x, 0.0, d.y) * c.n.z; }
+    v.at = snap(clip(v.p));
+    return v;
+}
+@vertex fn vs_belt(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 36u * 3u, any_face(id % 36u / 6u, id % 6u), 0.0); }
+@vertex fn vs_belt_far(@builtin(vertex_index) id: u32) -> Belt { return belt(base(5u) + id / 36u * 3u, any_face(id % 36u / 6u, id % 6u), 1.0); }
+@vertex fn vs_belt_flat(@builtin(vertex_index) id: u32) -> Belt { return belt(base(6u) + id / 6u * 3u, cube(1u, 1.0, id % 6u), 1.0); }
+@fragment fn fs_belt(v: Belt) -> @location(0) vec4f {
+    let t = now();
+    let f = max(fwidth(v.q.y), 1e-5);
+    let half = v.a.x;
+    let speed = v.a.y;
+    var c = mix(plate(), steel(), 0.6) * lamp(v.n);
+    if v.n.y > 0.5 && t > 26.0 {
+        let ax = abs(v.q.x);
+        if ax > half - 0.055 { c = mix(steel(), white(), 0.07); }
+        else {
+            c = mix(ground(), plate(), 0.35);
+            let k = fract((v.q.y + ax * 1.1 - t * speed) / 0.8);
+            let a = smoothstep(0.0, f * 1.5, k) * (1.0 - smoothstep(0.2, 0.2 + f * 1.5, k));
+            c = mix(c, white(), mix(0.09, a * 0.26, 1.0 - smoothstep(0.1, 0.35, f)));
+            let it = v.q.y - t * speed;
+            let lane = select(1.0, -1.0, v.q.x < 0.0);
+            var w = 0.0;
+            if v.a.z * lane > 0.0 { w = abs(v.a.z); } else if v.a.w * lane > 0.0 { w = abs(v.a.w); }
+            if v.far > 0.5 && w > 0.5 && hash(vec2f(floor(it / 0.8), w * 7.0)) < 0.8 {
+                c = mix(c, mix(ware(w - 1.0), c, 0.35), mix(step(fract(it / 0.8), 0.45), 0.45, smoothstep(0.3, 0.8, f)) * step(abs(ax - half * 0.44), 0.17));
+            }
+        }
+    }
+    if t < 26.5 {
+        let k = step(fmod(floor((v.q.y - min(t, 24.4) * speed) / f), max(4.0, round(0.86 / f))), max(1.0, round(0.28 / f)));
+        c = mix(mix(plate(), mix(steel(), white(), k), 0.85), c, smoothstep(26.0, 26.5, t));
+    }
+    return solid(haze(c, v.p), v.at);
+}
+
+struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1) @interpolate(flat) c: vec3f }
+@vertex fn vs_ware(@builtin(vertex_index) id: u32) -> Thing {
+    var v: Thing;
+    v.at = GONE;
+    let r = base(7u) + id / 30u * 3u;
+    let l0 = b_scene[r];
+    let l1 = b_scene[r + 1u];
+    let l2 = b_scene[r + 2u];
+    let c = any_face(id % 30u / 6u, id % 6u);
+    let len = distance(l0.xy, l0.zw);
+    let d = (l0.zw - l0.xy) / len;
+    let on = fract((l1.y + now() * l1.z) / len) * len;
+    let w = depth(vec3f(l0.x + d.x * on, l1.x, l0.y + d.y * on));
+    if now() < l2.x + 0.3 || on > len * saturate((now() - l2.x) / l2.y) || w < near() || focal() / w * px().y * 0.12 * l2.w < 0.45 { return v; }
+    var h = vec3f(0.09, 0.08, 0.18);
+    if l1.w < 0.5 { h = vec3f(0.15, 0.05, 0.19); } else if l1.w < 1.5 { h = vec3f(0.1); } else if l1.w < 2.5 { h = vec3f(0.14, 0.04, 0.14); }
+    h *= l2.w;
+    let l = c.at * h;
+    let q = l0.xy + d * (on + l.z) + vec2f(-d.y, d.x) * (l2.z + l.x);
+    v.p = vec3f(q.x, l1.x + h.y + l.y, q.y);
+    v.c = ware(l1.w) * select(0.6, 1.0, c.n.y > 0.5);
+    v.at = clip(v.p);
+    return v;
+}
+@fragment fn fs_thing(v: Thing) -> @location(0) vec4f { return solid(haze(v.c, v.p), v.at); }
+
+@vertex fn vs_arm(@builtin(vertex_index) id: u32) -> Thing {
+    var v: Thing;
+    v.at = GONE;
+    let r = base(8u) + id / 150u * 2u;
+    let r0 = b_scene[r];
+    let r1 = b_scene[r + 1u];
+    let j = id % 150u;
+    let c = any_face(j / 30u, j % 6u);
+    let part = j % 30u / 6u;
+    let k = ease((now() - r1.x) * 2.0);
+    let w = depth(vec3f(r0.x, 0.2, r0.y));
+    if k <= 0.0 || w < near() || focal() / w * px().y * r0.z < 2.0 { return v; }
+    let beat = fract(now() * r1.y + r1.z);
+    var out = 1.0;
+    if beat >= 0.1 && beat < 0.4 { out = 1.0 - ease((beat - 0.1) / 0.3); }
+    else if beat >= 0.4 && beat < 0.55 { out = 0.0; }
+    else if beat >= 0.55 && beat < 0.85 { out = ease((beat - 0.55) / 0.3); }
+    let a = r0.w + 3.14159 * (1.0 - out);
+    let far = r0.z;
+    let m = clamp(far / 0.7, 0.8, 1.7);
+    var q: vec3f;
+    var h: vec3f;
+    var paint = mix(steel(), white(), 0.4);
+    var d = vec2f(cos(a), sin(a));
+    switch part {
+        case 0u: { q = vec3f(0.0, 0.12, 0.0); h = vec3f(0.15, 0.12, 0.15) * m; d = vec2f(1.0, 0.0); paint = plate() * 1.5; }
+        case 1u: { q = vec3f(0.0, 0.42, 0.0) * m; h = vec3f(0.08, 0.22, 0.08) * m; }
+        case 2u: { q = vec3f(far * 0.44, 0.62 * m, 0.0); h = vec3f(far * 0.54, 0.045 * m, 0.055 * m); paint = white(); }
+        case 3u: { q = vec3f(far, 0.46 * m, 0.0); h = vec3f(0.05, 0.17 * m, 0.09 * m); }
+        default: {
+            if beat <= 0.06 || beat >= 0.46 { return v; }
+            q = vec3f(far, 0.26 * m, 0.0);
+            h = vec3f(0.11) * m;
+            paint = ware(r1.w);
+        }
+    }
+    let l = (q + c.at * h) * k;
+    v.p = vec3f(r0.x + d.x * l.x - d.y * l.z, 0.2 + l.y, r0.y + d.y * l.x + d.x * l.z);
+    v.c = paint * select(select(0.52, 0.7, c.n.x > 0.5), 1.0, c.n.y > 0.5);
+    v.at = clip(v.p);
+    return v;
+}
+
+// ------------------------------------------------------------ agents
+struct Agent { g0: vec4f, g1: vec4f, g2: vec4f, g3: vec4f }
+fn agent(r: u32) -> Agent { return Agent(b_scene[r], b_scene[r + 1u], b_scene[r + 2u], b_scene[r + 3u]); }
+fn trip(a: Agent, t: f32) -> f32 { return abs(fract(t * a.g1.y * 0.5 / distance(a.g0.xy, a.g0.zw) + a.g2.w) * 2.0 - 1.0); }
+fn flight(a: Agent, t: f32) -> f32 { return fract(t * 0.9 / (4.0 + distance(a.g0.xy, a.g0.zw) * 0.5) + a.g2.w) * 2.0; }
+fn place(a: Agent, t: f32) -> vec3f {
+    let g0 = a.g0;
+    let g1 = a.g1;
+    let g2 = a.g2;
+    if g2.x > 2.5 {
+        var u = flight(a, t);
+        if u > 1.0 { u = 2.0 - u; }
+        u = ease(u);
+        return vec3f(mix(g0.x, g0.z, u), mix(g1.y, g2.y, u) + g2.z * 4.0 * u * (1.0 - u), mix(g0.y, g0.w, u));
+    }
+    if g2.x > 1.5 { let q = mix(g0.xy, g0.zw, ease(trip(a, t))); return vec3f(q.x, 0.06, q.y); }
+    if g2.x > 0.5 { let q = mix(g0.xy, g0.zw, fract((g2.y + t * g1.y) / distance(g0.xy, g0.zw))); return vec3f(q.x, 0.0, q.y); }
+    // Goes to its plot, builds it, then goes round the machine or stays on it.
+    let lasts = min(g1.z, g1.y + 0.65) - g1.y;
+    let c = g0.zw + vec2f(-0.7 * g2.y, 0.8 * g2.z);
+    if t < g1.y { let q = mix(g0.xy, g0.zw, ease((t - g1.x) / (g1.y - g1.x))); return vec3f(q.x, 0.22, q.y); }
+    let w = saturate((t - g1.y) / lasts);
+    var q = c + vec2f(cos(w * 9.42478) * 0.7 * g2.y, (w * 2.0 - 1.0) * 0.8 * g2.z);
+    var y = 0.22;
+    if t > g1.y + lasts {
+        let r = ease((t - g1.y - lasts) / 1.5);
+        if min(g2.y, g2.z) > 0.9 {
+            let k = fract(t * 0.8 / (g2.y + g2.z) * 0.25 + g2.w) * 4.0;
+            var side = vec2f(-1.0, 1.0);
+            var to = vec2f(-1.0, -1.0);
+            if k < 1.0 { side = vec2f(-1.0, -1.0); to = vec2f(1.0, -1.0); }
+            else if k < 2.0 { side = vec2f(1.0, -1.0); to = vec2f(1.0, 1.0); }
+            else if k < 3.0 { side = vec2f(1.0, 1.0); to = vec2f(-1.0, 1.0); }
+            q = mix(q, c + mix(side, to, ease(fract(k))) * g2.yz * 0.93, r);
+        } else {
+            let an = t * (0.5 + g2.w) + g2.w * 40.0;
+            q = mix(q, c + vec2f(cos(an), sin(an)) * g2.yz * 0.3, r);
+            y = max(y, grown(a.g3.x, a.g3.y, a.g3.z));
+        }
+    }
+    return vec3f(q.x, y, q.y);
+}
+fn alive(a: Agent) -> f32 {
+    let t = now();
+    if t < a.g1.x || t >= a.g1.z { return 0.0; }
+    if a.g2.x > 0.5 { return ease((t - a.g1.x) * 2.0) * select(1.0, 1.0 - ease(t - a.g1.z + 1.2), a.g1.z < 500.0); }
+    return 1.0;
+}
+struct Walker {
+    @builtin(position) at: vec4f,
+    @location(0) p: vec3f,
+    @location(1) l: vec3f,
+    @location(2) @interpolate(flat) n: vec3f,
+    // Part, seed, whether it is the giant.
+    @location(3) @interpolate(flat) a: vec3f,
+}
+@vertex fn vs_agent(@builtin(vertex_index) id: u32) -> Walker {
+    var v: Walker;
+    v.at = GONE;
+    let a = agent(base(9u) + id / 150u * 4u);
+    let j = id % 150u;
+    let f = any_face(j / 30u, j % 6u);
+    let part = j % 30u / 6u;
+    let t = now();
+    let size = alive(a) * a.g1.w;
+    let p = place(a, t);
+    let n = place(a, t + 0.04);
+    var d = n.xz - p.xz;
+    if length(d) > 1e-5 { d = normalize(d); } else { d = vec2f(0.0, 1.0); }
+    let w = depth(p);
+    let flies = a.g2.x > 2.5;
+    let carries = part == 4u;
+    var empty = t > a.g1.y && (a.g1.z < 500.0 || a.g2.w < 0.5);
+    if flies { empty = flight(a, t) > 1.0; }
+    else if a.g2.x > 1.5 { empty = all(n == p) || trip(a, t + 0.04) < trip(a, t); }
+    else if a.g2.x > 0.5 { empty = a.g2.w < 0.4; }
+    if size <= 0.0 || w < near() || size * focal() / w * px().y * 0.5 < body() || (carries && empty) { return v; }
+    let step_ = select(sin(t * 10.0 * sqrt(0.42 / a.g1.w) + a.g2.w * 6.3) * 0.16, 0.0, flies);
+    var c: vec3f;
+    var h: vec3f;
+    if part == 0u { c = vec3f(0.0, 0.56, 0.0); h = vec3f(0.4, 0.28, 0.36); }
+    else if part == 1u { c = vec3f(0.0, 1.03, 0.1); h = vec3f(0.27, 0.19, 0.23); }
+    else if part < 4u {
+        let s = select(1.0, -1.0, part == 2u);
+        if flies { c = vec3f(s * 0.62, 0.86, 0.0); h = vec3f(0.3, 0.03, 0.3); } else { c = vec3f(s * 0.2, 0.14, -s * step_); h = vec3f(0.11, 0.14, 0.13); }
+    } else { c = select(vec3f(0.0, 0.68, 0.72), vec3f(0.0, 0.02, 0.0), flies); h = vec3f(0.3); }
+    if part < 2u || carries { c.y += abs(step_) * 0.25; }
+    let l = (c + f.at * h) * size;
+    v.p = vec3f(p.x + d.y * l.x + d.x * l.z, p.y + l.y, p.z - d.x * l.x + d.y * l.z);
+    v.l = f.at;
+    v.n = f.n;
+    v.a = vec3f(f32(part), a.g2.w, step(4.0, a.g1.w));
+    v.at = clip(v.p);
+    return v;
+}
+@fragment fn fs_agent(v: Walker) -> @location(0) vec4f {
+    let part = v.a.x;
+    var shine = select(0.78, 0.94, v.n.z > 0.5);
+    if v.n.y > 0.5 { shine = 1.0; } else if abs(v.n.x) > 0.5 { shine = 0.72; }
+    var c = YEL;
+    if part > 0.5 && part < 1.5 {
+        c = INK * 1.6;
+        var e = vec2f(abs(v.l.x) - 0.45, v.l.y * 0.8);
+        if v.n.y > 0.5 { e.y = (v.l.z - 0.35) * 0.8; }
+        if (v.n.y > 0.5 || v.n.z > 0.5) && max(abs(e.x), abs(e.y)) < 0.24 { c = vec3f(1.0); shine = 1.0; }
+    } else if part > 3.5 { c = ware(floor(fract(v.a.y * 13.0) * 3.0)); }
+    else if part > 1.5 { c = YEL * 0.55; }
+    return solid(mix(c * shine, haze(c * shine, v.p), mix(0.38, 0.05, v.a.z) + 0.62 * haziness(v.p)), v.at);
+}
+struct Shade { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) a: f32 }
+@vertex fn vs_shadow(@builtin(vertex_index) id: u32) -> Shade {
+    var v: Shade;
+    v.at = GONE;
+    let a = agent(base(10u) + id / 6u * 4u);
+    if a.g2.x > 1.5 { return v; }
+    v.q = corner(id % 6u);
+    let p = place(a, now()).xz + (v.q * vec2f(0.89, 0.67) + vec2f(0.19, 0.05)) * a.g1.w;
+    v.a = 0.69 * alive(a);
+    v.at = clip(vec3f(p.x, 0.023, p.y));
+    return v;
+}
+@fragment fn fs_shadow(v: Shade) -> @location(0) vec4f {
+    return veil(vec3f(0.01, 0.02, 0.04), v.a * (1.0 - smoothstep(0.25, 1.0, dot(v.q, v.q))), v.at);
+}
+struct Dot { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) g: f32, @location(2) @interpolate(flat) small: f32 }
+@vertex fn vs_glow(@builtin(vertex_index) id: u32) -> Dot {
+    var v: Dot;
+    v.at = GONE;
+    let a = agent(base(11u) + id / 6u * 4u);
+    let t = now();
+    v.q = corner(id % 6u);
+    let k = alive(a) * a.g1.w;
+    if k <= 0.0 { return v; }
+    let p = place(a, select(t - 1.6 * (1.0 - smoothstep(26.0, 30.0, t)), min(t, 24.4), t < 26.0));
+    let q = clip(p + vec3f(0.0, 0.6 * k, 0.0));
+    if q.w < near() { return v; }
+    let size = k * focal() / q.w * px().y * 0.5;
+    if size >= body() && deep() > 0.5 && size > body() * 2.2 { return v; }
+    v.small = step(size, body());
+    if v.small > 0.5 { v.at = sprite(q, v.q, max(select(1.6, 1.0, art()), size * mix(1.3, 0.86, smoothstep(26.0, 28.0, t)))); }
+    else { v.at = sprite(q, v.q, min(size * 3.2, 80.0)); }
+    v.at = snap(v.at);
+    v.g = (1.0 - haziness(p)) * (1.0 - mono()) * select(0.145, 0.82, v.small > 0.5);
+    v.g *= 1.0 - 0.88 * smoothstep(24.48, 25.4, t) * (1.0 - smoothstep(26.0, 27.0, t));
+    v.g *= smoothstep(21.32, 23.48, t);
+    return v;
+}
+@fragment fn fs_glow(v: Dot) -> @location(0) vec4f {
+    let a = max(0.0, 1.0 - length(v.q));
+    let c = YEL * select(a * a, 1.0, v.small > 0.5) * v.g;
+    if !art() { return vec4f(c, 1.0); }
+    if v.small < 0.5 { return light(c, v.at); }
+    if v.g < 0.05 { discard; }
+    var k = 1.0;
+    if v.g < 0.18 { k = 0.12; } else if v.g < 0.3 { k = 0.25; } else if v.g < 0.55 { k = 0.55; }
+    return vec4f(YEL * k, 1.0);
+}
+
+// ------------------------------------------------------------ the courier
+struct Part { @builtin(position) at: vec4f, @location(0) n: vec3f, @location(1) l: vec3f, @location(2) @interpolate(flat) paint: f32 }
+@vertex fn vs_courier(@builtin(vertex_index) id: u32) -> Part {
+    var v: Part;
+    let r = base(12u) + id / 36u * 2u;
+    let c0 = b_scene[r];
+    let c1 = b_scene[r + 1u];
+    let c = any_face(id % 36u / 6u, id % 6u);
+    let t = now();
+    let half = vec3f(c0.w, c1.xy);
+    var p = c0.xyz + c.at * half;
+    v.paint = c1.z;
+    if v.paint == 3.0 {
+        p.y = c0.y + c.at.y * half.y * (0.15 + 0.85 * smoothstep(0.0, 0.066, abs(t - 40.94)));
+        p.x += 0.038 * sin((t - 40.0) * 2.2);
+    }
+    let hinge = c1.w * (0.41 + 0.29 * sin(t * 8.0) + 0.28 * sin(t * 3.0));
+    let pivot = vec2f(0.48 * c1.w, -0.10);
+    let roll = pose().w;
+    let q = turn(pivot + turn(p.xy - pivot, hinge), roll);
+    let m = turn(turn(c.n.xy, hinge), roll);
+    v.n = vec3f(m, c.n.z);
+    let nz = turn(v.n.xz, roll * 0.73);
+    v.n = vec3f(nz.x, v.n.y, nz.y);
+    let xz = faced(turn(vec2f(q.x, p.z), roll * 0.73));
+    v.l = c.at;
+    v.at = clip(pose().xyz + vec3f(xz.x, q.y, xz.y));
+    return v;
+}
+@fragment fn fs_courier(v: Part) -> @location(0) vec4f {
+    var c = mix(INK, steel(), 0.28);
+    if v.paint < 0.5 { c = YEL; } else if v.paint < 1.5 { c = INK; }
+    let l = abs(v.l);
+    c *= 0.63 + 0.44 * dot(v.n, vec3f(-0.37, 0.66, 0.56)) + 0.066 * v.l.y;
+    c += vec3f(0.21, 0.36, 0.57) * pow(max(v.n.y, 0.0), 2.0);
+    c += edge() * 0.46 * smoothstep(0.956, 1.0, max(max(min(l.x, l.y), min(l.y, l.z)), min(l.z, l.x)));
+    if v.paint == 1.0 { c = INK * (1.0 + 0.48 * v.l.y); }
+    if v.paint > 2.5 { c = select(edge(), vec3f(1.0), v.paint < 3.5); }
+    return solid(c, v.at);
+}
+
+// ------------------------------------------------------------ light in the air
+struct Halo { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) energy: f32, @location(2) @interpolate(flat) small: f32 }
+// In the plane of each ring, then under the courier's two engines.
+@vertex fn vs_aura(@builtin(vertex_index) id: u32) -> Halo {
+    var v: Halo;
+    v.at = GONE;
+    let i = id / 6u;
+    let t = now();
+    v.q = corner(id % 6u);
+    v.energy = smoothstep(27.9, 30.7, t) * (1.0 - smoothstep(50.0, 52.2, t));
+    var p: vec3f;
+    if i < 4u {
+        let g = ring(i);
+        if g.w == 0.0 { return v; }
+        p = vec3f(g.x, g.y, g.z + 0.88 * back());
+        if level() { p = vec3f(g.x, g.y + 1.2, g.z); }
+        v.energy *= (1.0 - 0.95 * unlit(p.xz)) * (1.0 - haziness(p)) * select(smoothstep(0.72, 1.0, (t - 26.8 - abs(g.z) * 0.018) / 3.4 * 1.74 - 0.36), smoothstep(31.5, 33.5, t), level());
+        let q = v.q * g.w * 1.163;
+        if level() { p += vec3f(q.x, 0.0, q.y); } else { p += vec3f(q, 0.0); }
+    } else {
+        v.small = 1.0;
+        let s = select(1.0, -1.0, i == 4u);
+        let a = pose().w;
+        let xz = faced(vec2f(0.3 * s * cos(a) + 0.64 * sin(a), 0.20));
+        p = pose().xyz + vec3f(xz.x, 0.3 * s * sin(a) - 0.64 * cos(a), xz.y) + vec3f(v.q * vec2f(0.42, 0.59), 0.0);
+    }
+    v.at = clip(p);
+    return v;
+}
+@fragment fn fs_aura(v: Halo) -> @location(0) vec4f {
+    let d = length(v.q);
+    var k = 0.42 * exp(-abs(d - 0.635) * 23.0);
+    if v.small > 0.5 { k = 1.1 * pow(max(0.0, 1.0 - d), 3.0); }
+    return light(mix(blue(), edge(), v.small * 0.37) * v.energy * k, v.at);
+}
+struct Spark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: vec3f, @location(1) q: vec2f }
+// Hot chips thrown off where a small gear engages a great ring.
+@vertex fn vs_chips(@builtin(vertex_index) id: u32) -> Spark {
+    var v: Spark;
+    v.at = GONE;
+    let n = id / 6u;
+    let j = f32(n % 60u);
+    let i = f32(n / 60u);
+    let g = ring(n / 60u);
+    if g.w == 0.0 || level() { return v; }
+    let t = now();
+    let c = corner(id % 6u);
+    let seed = hash(vec2f(j, 3.0 + i));
+    let life = fract(t * 1.25 + j / 60.0);
+    let tooth = vec2f(cos(0.42), sin(0.42));
+    let way = vec2f(-tooth.y, tooth.x) * select(-1.0, 1.0, n / 60u % 2u == 1u);
+    let kick = (0.56 + 0.44 * sin((t - life * 0.8) * 8.5 + i * 2.0)) * (1.0 + seed);
+    let xy = g.xy + g.w * tooth + life * (way * 3.5 * kick + tooth * (seed - 0.5) * 4.0);
+    let p = vec3f(xy.x, xy.y - life * life * 5.0, g.z + back() * (0.88 + life * (2.0 + seed * 2.0)));
+    let d = normalize(way * 3.5 * kick - vec2f(-0.01, life * 10.0));
+    let q = clip(p);
+    v.c = vec3f(0.69, 0.86, 1.0) * (1.0 - life) * (1.0 - 0.95 * unlit(p.xz)) * (1.0 - haziness(p)) * kick * smoothstep(30.0, 32.0, t) * (1.0 - smoothstep(48.0, 50.0, t));
+    v.at = vec4f(q.xy + (d * c.y * (2.0 + kick * 4.0) * 0.3 + vec2f(-d.y, d.x) * c.x * 0.7) / px() * q.w, q.zw);
+    return v;
+}
+@fragment fn fs_chips(v: Spark) -> @location(0) vec4f { return light(v.c, v.at); }
+// Seven shells of eighty sparks, falling and fading.
+@vertex fn vs_burst(@builtin(vertex_index) id: u32) -> Spark {
+    var v: Spark;
+    v.at = GONE;
+    let n = id / 6u;
+    let k = f32(n / 80u);
+    let j = f32(n % 80u);
+    let t = now() - 45.2 - k * 0.62 - 0.3 * hash(vec2f(k, luck() * 91.0));
+    if t < 0.0 || t > 2.2 { return v; }
+    v.q = corner(id % 6u);
+    let a = j * 2.39996;
+    let z = 1.0 - 2.0 * (j + 0.5) / 80.0;
+    let r = sqrt(1.0 - z * z);
+    let l = luck() * 57.0;
+    var p = vec3f(-26.0 + 58.0 * hash(vec2f(k, 3.0 + l)), 27.0 + 13.0 * hash(vec2f(k, 7.0 + l)), -48.0 + 52.0 * hash(vec2f(k, 11.0 + l)));
+    p += vec3f(r * cos(a), z, r * sin(a)) * (1.0 - exp(-t * 2.6)) * (9.0 + 4.0 * hash(vec2f(j, k)));
+    p.y -= t * t * 1.5;
+    let q = clip(p);
+    if q.w < near() { return v; }
+    let hue = fmod(floor(k + luck() * 3.0), 3.0);
+    v.c = hot();
+    if hue < 0.5 { v.c = YEL; } else if hue < 1.5 { v.c = mix(blue(), edge(), 0.4); }
+    v.c *= (1.0 - t / 2.2) * (1.3 + 0.5 * sin(now() * 30.0 + j));
+    v.at = sprite(q, v.q, clamp(0.62 * focal() / q.w * px().y, 1.2, 9.0));
+    return v;
+}
+@fragment fn fs_burst(v: Spark) -> @location(0) vec4f { return light(v.c * (1.4 - length(v.q) * 0.8), v.at); }
+@vertex fn vs_light(@builtin(vertex_index) id: u32) -> Shade {
+    var v: Shade;
+    v.at = GONE;
+    let r = base(13u) + id / 6u * 2u;
+    let c0 = b_scene[r];
+    let c1 = b_scene[r + 1u];
+    let t = now();
+    let q = clip(vec3f(c0.x, min(c0.y, 2.0), c0.z));
+    if t < c1.x || q.w < near() || q.w > 62.0 + 0.9 * reach() { return v; }
+    v.q = corner(id % 6u);
+    v.a = 0.36 * ease(t - c1.x) * smoothstep(28.0, 30.0, t) * (0.8 + 0.2 * sin(t * 7.0 + c1.y * 40.0) * sin(t * 3.1 + c1.y * 17.0)) * (1.0 - unlit(c0.xz)) * (1.0 - haziness(c0.xyz)) * (1.0 - mono());
+    v.at = sprite(q, v.q, min(c0.w * focal() / q.w * px().y * 1.1, 240.0));
+    return v;
+}
+@fragment fn fs_light(v: Shade) -> @location(0) vec4f {
+    let a = max(0.0, 1.0 - length(v.q));
+    return light(hot() * a * a * v.a * 0.55, v.at);
+}
+struct Smoke { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) c: vec3f, @location(2) a: f32 }
+@vertex fn vs_smoke(@builtin(vertex_index) id: u32) -> Smoke {
+    var v: Smoke;
+    v.at = GONE;
+    let i = base(14u) + id / 6u * 3u;
+    let c0 = b_scene[i];
+    let c1 = b_scene[i + 1u];
+    let c2 = b_scene[i + 2u];
+    let t = now();
+    let l = fract(t * 0.16 + c2.x);
+    let r = c0.w * (1.0 + l * 5.0);
+    let p = vec3f(c0.x + l * l * 4.0 + sin(t * 0.7 + c2.y * 30.0) * l * 0.5, min(c0.y, grown(c1.x, c1.y, c1.z)) + l * 5.0, c0.z - l * 1.6);
+    let q = clip(p);
+    if t < c1.w + 1.5 || q.w < near() || q.w > 39.0 + reach() || r * focal() * px().y < q.w * 16.0 { return v; }
+    v.q = corner(id % 6u);
+    v.a = 0.19 * smoothstep(28.0, 30.0, t) * smoothstep(0.0, 0.12, l) * (1.0 - l) * (1.0 - l) * mix(0.6, 1.0, deep()) * (1.0 - mono());
+    v.c = haze(mix(steel(), white(), 0.35), p);
+    v.at = sprite(q, v.q, min(r * focal() / q.w * px().y, 150.0));
+    return v;
+}
+@fragment fn fs_smoke(v: Smoke) -> @location(0) vec4f { return veil(v.c, max(0.0, 1.0 - length(v.q)) * v.a * 1.6, v.at); }
+
+// ------------------------------------------------------------ the opening
+struct Mark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: vec4f }
+@vertex fn vs_ink(@builtin(vertex_index) id: u32) -> Mark {
+    let r = base(15u) + id / 6u * 2u;
+    let b = b_scene[r];
+    let q = (b.xy + b.zw * (corner(id % 6u) * 0.5 + 0.5)) * 2.0 / px() - 1.0;
+    return Mark(vec4f(q.x, -q.y, 0.0, 1.0), b_scene[r + 1u]);
+}
+@fragment fn fs_ink(v: Mark) -> @location(0) vec4f { return v.c; }
+
+// ------------------------------------------------------------ the plan and the mark
+struct Bay {
+    @builtin(position) at: vec4f,
+    @location(0) l: vec2f,
+    @location(1) world: vec2f,
+    // Its kind of machine, two seeds, and how far it has been filled.
+    @location(2) @interpolate(flat) a: vec4f,
+    // Half its size, its age.
+    @location(3) @interpolate(flat) b: vec3f,
+}
+// Shutters fold in ranks from the outside in. The blue and white surfaces
+// become the first horizontal stroke, then retract.
+fn shutter(at: vec4f, p: vec2f) -> vec4f {
+    let t = now();
+    if t < 57.42 { return at; }
+    let late = 0.26 * (1.0 - abs(p.x) / 132.0) + 0.17 * hash(p);
+    let a = ease((t - 57.42 - late) / 0.7);
+    let b = ease((t - 58.37 - late * 0.4) / 0.52);
+    let c = clip(vec3f(p.x, 0.0, p.y)).xy;
+    var q = c * vec2f(1.0 - b, 1.0 - a) + (at.xy - c) * vec2f(1.0 - b, 1.0 - 0.93 * a);
+    q.x += 0.046 * at.w * sin(a * 3.14159) * sign(p.x);
+    return vec4f(q, at.zw);
+}
+@vertex fn vs_bay(@builtin(vertex_index) id: u32) -> Bay {
+    var v: Bay;
+    v.at = GONE;
+    let i = base(16u) + id / 6u * 3u;
+    let plot = b_scene[i];
+    let pad = b_scene[i + 1u];
+    let data = b_scene[i + 2u];
+    let t = now();
+    let ready = ease((t - plot.w) / 0.46);
+    if ready <= 0.0 { return v; }
+    let weld = smoothstep(52.9, 54.88, t);
+    let c = mix(pad.xy, plot.xy, weld);
+    let half = mix(pad.zw, plot.zz, weld);
+    v.l = corner(id % 6u) * half;
+    v.world = c + v.l;
+    let y = (0.012 + smoothstep(51.25 + data.y * 0.9, 53.65, t) * (0.34 + data.w)) * (1.0 - smoothstep(53.66, 54.98, t));
+    v.a = vec4f(data.xyz, ready);
+    v.b = vec3f(half, t - plot.w);
+    v.at = shutter(snap(clip(vec3f(v.world.x, y, v.world.y))), c);
+    return v;
+}
+fn print_bay(v: Bay, density: vec2f) -> vec3f {
+    let t = now();
+    let k = v.a.x;
+    let seed = v.a.y;
+    let half = v.b.xy;
+    let size = half * 2.0 / density;
+    let p = v.l / half;
+    let s = (half - abs(v.l)) / density;
+    let ed = min(s.x, s.y);
+    let r = max(abs(p.x), abs(p.y));
+    let front = p.y * 0.5 + 0.5;
+    if front > v.a.w { return ground(); }
+    let clock = min(t, 24.4);
+    let wake = smoothstep(16.75, 19.55, t);
+    let ink = mix(steel(), white(), 0.45);
+    var c = mix(ground(), plate(), 0.76);
+    var paint = ink;
+    if seed < 0.33 { paint = blue(); } else if seed < 0.59 { paint = steel(); } else if seed < 0.84 { paint = plate(); }
+    if ed < 1.0 { c = mix(steel(), ink, 0.52); }
+    else if r < 0.81 {
+        c = mix(plate(), paint, 0.77);
+        if k < 0.5 {
+            let a = length(p);
+            let teeth = 0.67 + 0.10 * step(0.5, fract(atan2(p.y, p.x) * 1.90986 + clock * (v.a.z + 0.5)));
+            if a > teeth { c = ground(); }
+            else if a < 0.104 { c = white(); }
+            else if a < 0.23 { c = plate(); }
+            else if a < 0.38 { c = ink; }
+            else if a < 0.49 { c = plate(); }
+            else { c = mix(ink, blue(), seed); }
+        } else if k < 1.5 {
+            if abs(p.x) < 0.53 && abs(p.y) < 0.51 { c = select(ink, plate(), abs(p.y) < 0.34); }
+            if abs(p.x) < 0.32 && abs(p.y) < 0.17 { c = blue(); }
+        } else if k < 2.5 {
+            let b = length(abs(p) - 0.38);
+            if b > 0.345 { c = plate(); } else if b > 0.232 { c = paint; } else if b > 0.18 { c = steel(); } else { c = ground(); }
+        } else if abs(p.x) < 0.6 && abs(p.y) < 0.54 { c = select(steel(), ground(), fract(p.x * 2.4 + 0.19) < 0.42); }
+    }
+    let d = min(size.x, size.y);
+    if d > 10.0 && abs(p.x) < 0.32 && p.y < -0.64 && p.y > -0.84 { c = white(); }
+    if d > 22.0 && abs(p.x) > 0.68 && abs(p.y) > 0.68 && ed > 1.0 { c = ink; }
+    var first = ground();
+    if ed < 1.5 { first = white(); } else if ed < 3.0 { first = blue(); }
+    c = mix(first, c, wake);
+    // A finished machine steps back, so the builders are what you see.
+    c = mix(c, ground(), 0.56 * smoothstep(0.5, 1.7, v.b.z) * wake * (1.0 - smoothstep(26.1, 27.0, t)));
+    c = mix(c, blue(), 0.85 * (1.0 - smoothstep(0.0, 0.45, v.b.z - 0.2)));
+    if v.a.w < 1.0 && abs(front - v.a.w) * size.y < 2.0 { c = white(); }
+    let far = length(v.world);
+    // One last ripple. The outside falls silent first, leaving only the
+    // launch cell powered.
+    c += blue() * max(0.0, 1.0 - abs(far - 76.0 * (t - 22.25)) * 0.076) * 0.73;
+    let lock = smoothstep(24.63, 25.35, t + min(far * 0.005, 0.57));
+    let release = smoothstep(26.1, 26.8, t - far * 0.014);
+    c = mix(c, ground(), (lock - release) * 0.91);
+    c += blue() * exp(-abs(far - 74.0 * (t - 26.38)) * 0.113) * 0.8;
+    c = mix(c, ground(), 0.82 * smoothstep(26.75, 28.7, t - far * 0.009));
+    // The last live cell sets off the wave.
+    let pulse = smoothstep(24.4, 25.5, t) * (1.0 - smoothstep(26.1, 27.2, t));
+    c += pulse * (blue() * 0.56 * exp(-far * 0.26) + edge() * 0.44 * step(far, 4.0) * step(0.67, r));
+    let fog = haziness(vec3f(v.world.x, 0.0, v.world.y)) * smoothstep(28.0, 30.0, t) * (1.0 - smoothstep(50.0, 51.25, t));
+    return mix(mix(ground(), c, smoothstep(16.3, 17.4, t)), mix(ground(), sky(), 0.42), fog);
+}
+@fragment fn fs_bay(v: Bay) -> @location(0) vec4f {
+    return solid(print_bay(v, max(fwidth(v.l), vec2f(1e-5))), v.at);
+}
+
+// All distances in the mark are in olo-mark.svg's units. The point is
+// turned, keeping the ellipses' axes and both holes' centres.
+const PAPER = vec3f(244.0, 246.0, 250.0) / 255.0;
+fn svg(p: vec2f) -> vec2f { return turn((p + vec2f(74.0, 0.0)) / 1.87, radians(40.2)) + vec2f(29.7, 32.7); }
+fn ell(q: vec2f, r: vec2f) -> f32 {
+    let a = q / r;
+    let k = length(a);
+    return (k - 1.0) * max(k, 0.001) / max(0.00001, length(a / r));
+}
+fn rings(p: vec2f) -> vec4f {
+    return vec4f(ell(p - vec2f(29.7, 32.7), vec2f(31.4, 24.2)), ell(p - vec2f(30.4, 27.85), vec2f(29.2, 19.2)),
+        ell(turn(p - vec2f(30.53, 28.11), radians(5.3)), vec2f(15.16, 8.57)), ell(turn(p - vec2f(28.63, 35.41), radians(5.3)), vec2f(15.16, 8.57)));
+}
+fn gradient4(k: f32, a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
+    return mix(mix(mix(a, b, saturate(k / 0.35)), c, saturate((k - 0.35) / 0.35)), d, saturate((k - 0.7) / 0.3)) / 255.0;
+}
+fn enamel(q: vec2f, aa: f32) -> vec3f {
+    let y = (q.y - 8.6) / 38.4;
+    var c = mix(mix(vec3f(63.0, 151.0, 255.0), vec3f(17.0, 119.0, 254.0), saturate(y / 0.4)), vec3f(6.0, 97.0, 246.0), saturate((y - 0.4) / 0.6)) / 255.0;
+    let h = turn(q - vec2f(15.0, 16.0), radians(20.0));
+    c = mix(c, vec3f(1.0), 0.62 * saturate(1.0 - length(h) / 15.0) * line(ell(h, vec2f(17.0, 8.5)), aa));
+    let stripe = abs(ell(q - vec2f(30.4, 27.85), vec2f(28.4, 18.4))) - 0.275;
+    c = mix(c, vec3f(1.0), 0.8 * line(max(stripe, max(q.x - 41.0, q.y - 23.2)), aa));
+    let r = turn(q - vec2f(30.53, 28.11), radians(5.3));
+    let arc = abs(ell(r, vec2f(15.8, 9.2))) - 0.225;
+    return mix(c, vec3f(0.6157, 0.8, 1.0), 0.9 * line(max(arc, 3.8 - r.y), aa));
+}
+fn rim(q: vec2f, e: vec4f, aa: f32) -> vec3f {
+    if e.z < 0.0 { return gradient4((q.x - 15.0) / 31.0, vec3f(255.0, 210.0, 10.0), vec3f(255.0, 226.0, 26.0), vec3f(240.0, 168.0, 0.0), vec3f(194.0, 115.0, 0.0)); }
+    let c = gradient4(dot(q - vec2f(30.0, 42.0), vec2f(-1.2, 15.5)) / 241.69, vec3f(255.0, 210.0, 26.0), vec3f(255.0, 196.0, 0.0), vec3f(248.0, 169.0, 0.0), vec3f(220.0, 128.0, 0.0));
+    return mix(c, vec3f(1.0, 0.953, 0.659), 0.85 * line(abs(ell(q - vec2f(30.3, 28.4), vec2f(29.2, 19.2))) - 0.3, aa));
+}
+// The word in Sora ExtraBold, in font units. Each contour is split by
+// angle, so only one of its curves is worked out for a point.
+fn bez(p: vec2f, a: vec2f, b: vec2f, c: vec2f) -> f32 {
+    let u = b - a;
+    let v = c - b - u;
+    var t = saturate(dot(p - a, c - a) / dot(c - a, c - a));
+    for (var i = 0; i < 2; i++) {
+        let r = a + t * (2.0 * u + t * v) - p;
+        let d = u + t * v;
+        t = saturate(t - dot(r, d) / max(1.0, 2.0 * dot(d, d) + dot(r, v)));
+    }
+    let d = normalize(u + t * v);
+    let r = p - a - t * (2.0 * u + t * v);
+    return dot(r, vec2f(d.y, -d.x));
+}
+fn contour0(p: vec2f, t: f32) -> f32 {
+    var a: vec2f; var b: vec2f; var c: vec2f;
+    if t < 3.14159265 { if t < 1.54542106 { if t < 0.84910340 { if t < 0.45736915 { a = vec2f(0.0, -386.0); b = vec2f(99.0, -386.0); c = vec2f(173.0, -351.5); } else { a=vec2f(173.0, -351.5); b = vec2f(247.0, -317.0); c = vec2f(296.0, -260.5); } } else { if t < 1.21336097 { a = vec2f(296.0, -260.5); b = vec2f(345.0, -204.0); c = vec2f(369.5, -138.0); } else { a=vec2f(369.5, -138.0); b = vec2f(394.0, -72.0); c = vec2f(394.0, -10.0); }} } else { if t < 1.95153662 { if t < 1.60124377 { a = vec2f(394.0, -10.0); b = vec2f(394.0, 1.0); c = vec2f(394.0, 12.0); } else { a=vec2f(394.0, 12.0); b = vec2f(394.0, 81.0); c = vec2f(368.5, 147.5); } } else { if t < 2.31166067 { a = vec2f(368.5, 147.5); b = vec2f(343.0, 214.0); c = vec2f(293.0, 268.0); } else { if t < 2.69503740 { a = vec2f(293.0, 268.0); b = vec2f(243.0, 322.0); c = vec2f(169.5, 354.0); } else { a=vec2f(169.5, 354.0); b = vec2f(96.0, 386.0); c = vec2f(0.0, 386.0); }}}} } else { if t < 4.68194154 { if t < 3.97322120 { if t < 3.59044339 { a = vec2f(0.0, 386.0); b = vec2f(-97.0, 386.0); c = vec2f(-170.5, 354.0); } else { a=vec2f(-170.5, 354.0); b = vec2f(-244.0, 322.0); c = vec2f(-294.0, 268.0); } } else { if t < 4.33211625 { a = vec2f(-294.0, 268.0); b = vec2f(-344.0, 214.0); c = vec2f(-369.0, 147.5); } else { a=vec2f(-369.0, 147.5); b = vec2f(-394.0, 81.0); c = vec2f(-394.0, 12.0); }} } else { if t < 5.06938135 { if t < 4.73776424 { a = vec2f(-394.0, 12.0); b = vec2f(-394.0, 1.0); c = vec2f(-394.0, -10.0); } else { a=vec2f(-394.0, -10.0); b = vec2f(-394.0, -72.0); c = vec2f(-370.0, -138.0); } } else { if t < 5.43240960 { a = vec2f(-370.0, -138.0); b = vec2f(-346.0, -204.0); c = vec2f(-297.0, -260.5); } else { if t < 5.82352855 { a = vec2f(-297.0, -260.5); b = vec2f(-248.0, -317.0); c = vec2f(-174.0, -351.5); } else { a=vec2f(-174.0, -351.5); b = vec2f(-100.0, -386.0); c = vec2f(0.0, -386.0); }}}}}
+    return bez(p, a, b, c);
+}
+fn contour1(p: vec2f, t: f32) -> f32 {
+    var a: vec2f; var b: vec2f; var c: vec2f;
+    if t < 3.14159265 { if t < 1.57079633 { if t < 0.78539816 { if t < 0.41348053 { a = vec2f(0.0, -212.0); b = vec2f(48.0, -212.0); c = vec2f(86.0, -196.0); } else { a=vec2f(86.0, -196.0); b = vec2f(124.0, -180.0); c = vec2f(151.0, -151.0); } } else { if t < 1.16057377 { a = vec2f(151.0, -151.0); b = vec2f(178.0, -122.0); c = vec2f(192.0, -83.5); } else { a=vec2f(192.0, -83.5); b = vec2f(206.0, -45.0); c = vec2f(206.0, 0.0); }} } else { if t < 2.36935163 { if t < 1.99722709 { a = vec2f(206.0, 0.0); b = vec2f(206.0, 48.0); c = vec2f(191.5, 87.0); } else { a=vec2f(191.5, 87.0); b = vec2f(177.0, 126.0); c = vec2f(150.0, 154.0); } } else { if t < 2.73425289 { a = vec2f(150.0, 154.0); b = vec2f(123.0, 182.0); c = vec2f(85.0, 197.0); } else { a=vec2f(85.0, 197.0); b = vec2f(47.0, 212.0); c = vec2f(0.0, 212.0); }}} } else { if t < 4.71238898 { if t < 3.91715507 { if t < 3.55320395 { a = vec2f(0.0, 212.0); b = vec2f(-48.0, 212.0); c = vec2f(-86.0, 197.0); } else { a=vec2f(-86.0, 197.0); b = vec2f(-124.0, 182.0); c = vec2f(-151.0, 154.0); } } else { if t < 4.28693934 { a = vec2f(-151.0, 154.0); b = vec2f(-178.0, 126.0); c = vec2f(-192.0, 87.0); } else { a=vec2f(-192.0, 87.0); b = vec2f(-206.0, 48.0); c = vec2f(-206.0, 0.0); }} } else { if t < 5.49778714 { if t < 5.12261154 { a = vec2f(-206.0, 0.0); b = vec2f(-206.0, -45.0); c = vec2f(-192.0, -83.5); } else { a=vec2f(-192.0, -83.5); b = vec2f(-178.0, -122.0); c = vec2f(-151.0, -151.0); } } else { if t < 5.86970478 { a = vec2f(-151.0, -151.0); b = vec2f(-124.0, -180.0); c = vec2f(-86.0, -196.0); } else { a=vec2f(-86.0, -196.0); b = vec2f(-48.0, -212.0); c = vec2f(0.0, -212.0); }}}}
+    return bez(p, a, b, c);
+}
+fn contour2(p: vec2f, t: f32) -> f32 {
+    var a: vec2f; var b: vec2f; var c: vec2f;
+    if t < 3.14159265 { if t < 1.52522529 { if t < 0.81610523 { if t < 0.44300158 { a = vec2f(0.0, -296.0); b = vec2f(73.0, -296.0); c = vec2f(130.0, -274.0); } else { a=vec2f(130.0, -274.0); b = vec2f(187.0, -252.0); c = vec2f(226.5, -213.0); } } else { if t < 1.16527283 { a = vec2f(226.5, -213.0); b = vec2f(266.0, -174.0); c = vec2f(286.5, -123.0); } else { a=vec2f(286.5, -123.0); b = vec2f(307.0, -72.0); c = vec2f(307.0, -14.0); }} } else { if t < 1.97463081 { if t < 1.60335810 { a = vec2f(307.0, -14.0); b = vec2f(307.0, -2.0); c = vec2f(307.0, 10.0); } else { a=vec2f(307.0, 10.0); b = vec2f(307.0, 70.0); c = vec2f(285.5, 122.0); } } else { if t < 2.33102818 { a = vec2f(285.5, 122.0); b = vec2f(264.0, 174.0); c = vec2f(224.0, 213.0); } else { if t < 2.70606494 { a = vec2f(224.0, 213.0); b = vec2f(184.0, 252.0); c = vec2f(127.5, 274.0); } else { a=vec2f(127.5, 274.0); b = vec2f(71.0, 296.0); c = vec2f(0.0, 296.0); }}}} } else { if t < 4.67982720 { if t < 3.95215713 { if t < 3.57561930 { a = vec2f(0.0, 296.0); b = vec2f(-70.0, 296.0); c = vec2f(-127.0, 274.0); } else { a=vec2f(-127.0, 274.0); b = vec2f(-184.0, 252.0); c = vec2f(-224.0, 213.0); } } else { if t < 4.30855450 { a = vec2f(-224.0, 213.0); b = vec2f(-264.0, 174.0); c = vec2f(-285.5, 122.0); } else { a=vec2f(-285.5, 122.0); b = vec2f(-307.0, 70.0); c = vec2f(-307.0, 10.0); }} } else { if t < 5.11791248 { if t < 4.75796001 { a = vec2f(-307.0, 10.0); b = vec2f(-307.0, -2.0); c = vec2f(-307.0, -14.0); } else { a=vec2f(-307.0, -14.0); b = vec2f(-307.0, -72.0); c = vec2f(-286.5, -123.0); } } else { if t < 5.46708008 { a = vec2f(-286.5, -123.0); b = vec2f(-266.0, -174.0); c = vec2f(-226.5, -213.0); } else { if t < 5.84018373 { a = vec2f(-226.5, -213.0); b = vec2f(-187.0, -252.0); c = vec2f(-130.0, -274.0); } else { a=vec2f(-130.0, -274.0); b = vec2f(-73.0, -296.0); c = vec2f(0.0, -296.0); }}}}}
+    return bez(p, a, b, c);
+}
+fn contour3(p: vec2f, t: f32) -> f32 {
+    var a: vec2f; var b: vec2f; var c: vec2f;
+    if t < 3.14159265 { if t < 1.55479769 { if t < 0.50406105 { a = vec2f(0.0, -144.0); b = vec2f(42.0, -144.0); c = vec2f(69.5, -126.0); } else { if t < 0.97349647 { a = vec2f(69.5, -126.0); b = vec2f(97.0, -108.0); c = vec2f(111.0, -75.5); } else { a=vec2f(111.0, -75.5); b = vec2f(125.0, -43.0); c = vec2f(125.0, -2.0); }} } else { if t < 2.15775400 { a = vec2f(125.0, -2.0); b = vec2f(125.0, 41.0); c = vec2f(110.5, 73.5); } else { if t < 2.64336764 { a = vec2f(110.5, 73.5); b = vec2f(96.0, 106.0); c = vec2f(68.0, 125.0); } else { a=vec2f(68.0, 125.0); b = vec2f(40.0, 144.0); c = vec2f(0.0, 144.0); }}} } else { if t < 4.72838762 { if t < 3.63981767 { a = vec2f(0.0, 144.0); b = vec2f(-40.0, 144.0); c = vec2f(-68.0, 125.0); } else { if t < 4.12543131 { a = vec2f(-68.0, 125.0); b = vec2f(-96.0, 106.0); c = vec2f(-110.5, 73.5); } else { a=vec2f(-110.5, 73.5); b = vec2f(-125.0, 41.0); c = vec2f(-125.0, -2.0); }} } else { if t < 5.30968884 { a = vec2f(-125.0, -2.0); b = vec2f(-125.0, -43.0); c = vec2f(-111.0, -75.5); } else { if t < 5.78217192 { a = vec2f(-111.0, -75.5); b = vec2f(-97.0, -108.0); c = vec2f(-69.0, -126.0); } else { a=vec2f(-69.0, -126.0); b = vec2f(-41.0, -144.0); c = vec2f(0.0, -144.0); }}}}
+    return bez(p, a, b, c);
+}
+fn word(p: vec2f) -> f32 {
+    var q = (p - vec2f(18.5, 0.0)) * vec2f(15.875, -15.875) + vec2f(0.0, 366.0);
+    if q.x < 830.0 {
+        q -= vec2f(394.0, 366.0);
+        let t = fmod(atan2(q.x, -q.y) + TAU, TAU);
+        return max(contour0(q, t), -contour1(q, t)) / 16.0;
+    }
+    if q.x < 1088.0 { return max(abs(q.x - 961.0) - 91.0, abs(q.y - 365.0) - 365.0) / 16.0; }
+    q -= vec2f(1431.0, 276.0);
+    let t = fmod(atan2(q.x, -q.y) + TAU, TAU);
+    return max(contour2(q, t), -contour3(q, t)) / 16.0;
+}
+// The roofs of the factory become the mark. `w`: whether there is anything
+// here once the shutters fold.
+fn seal(v: Bay, density: vec2f, wide: vec2f) -> vec4f {
+    let t = now();
+    var under = ground();
+    if t < 55.13 { under = print_bay(v, density); }
+    let f = max(0.001, length(wide) * 0.7071);
+    let p = v.world;
+    let far = length(p);
+    let seed = v.a.y;
+    // Whole panels change colour first. A second wave closes the seams and
+    // bevels the silhouette.
+    let power = smoothstep(51.25, 53.58, t - 0.74 * seed);
+    let weld = smoothstep(53.73, 55.13, t);
+    var c = ground() + (under - ground()) * mix(1.0, 2.7, smoothstep(51.25, 52.26, t));
+    c = mix(c, INK, smoothstep(52.28, 54.64, t - 0.45 * v.a.z + 0.003 * far));
+    // The mark lands: one blue wave runs out over the edges of the roofs.
+    let hit = t - 54.95;
+    let wave = step(0.0, hit) * exp(-abs(far - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit));
+    let s = (v.b.xy - abs(v.l)) / f;
+    c += blue() * wave * (0.13 + 0.95 * step(min(s.x, s.y), 1.6));
+    let z = mix(p - v.l, p, smoothstep(53.36, 54.93, t));
+    if abs(z.y) > 56.0 || abs(z.x) > 135.0 { return vec4f(c, 0.0); }
+    var d: f32;
+    var paint = PAPER;
+    if p.x < -12.0 {
+        let q = svg(z);
+        let e = rings(q);
+        d = max(max(e.y, -e.z + 0.35), e.x) * 1.87;
+        paint = enamel(q, f / 1.87);
+    } else if p.x < 11.0 {
+        d = max(abs(p.x + 0.5) - 0.5, abs(p.y) - 44.25);
+        paint = vec3f(161.0, 167.0, 179.0) / 255.0;
+    } else { d = word(z); }
+    let value = line(d, f);
+    c = mix(c, mix(under * 1.6 + paint * (0.26 + 0.46 * v.a.z), paint, weld), power * value);
+    c += paint * value * (1.0 - weld) * 0.22 * exp(-abs(t - 53.7 - p.x * 0.006 - seed * 0.38) * 7.0);
+    c = mix(c, PAPER, value * smoothstep(57.6, 58.58, t));
+    return vec4f(c, step(0.05, value));
+}
+@fragment fn fs_seal(v: Bay) -> @location(0) vec4f {
+    return solid(seal(v, max(fwidth(v.l), vec2f(1e-5)), fwidth(v.world)).xyz, v.at);
+}
+@fragment fn fs_shutter(v: Bay) -> @location(0) vec4f {
+    let c = seal(v, max(fwidth(v.l), vec2f(1e-5)), fwidth(v.world));
+    if c.w == 0.0 { discard; }
+    return vec4f(c.xyz, 1.0);
+}
+// The gold of the mark is a crowd.
+struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location(1) @interpolate(flat) a: vec3f }
+@vertex fn vs_crowd(@builtin(vertex_index) id: u32) -> Gold {
+    var v: Gold;
+    v.at = GONE;
+    let i = base(17u) + id / 6u * 2u;
+    let path = b_scene[i];
+    let m = b_scene[i + 1u];
+    let t = now();
+    let age = t - 50.7 - 0.74 * m.x - 0.31 * m.w;
+    let u = ease(age / 3.16);
+    let q = path.zw;
+    let scatter = ease((t - 57.45 - 0.2 * m.w - 0.17 * abs(q.x) / 135.0) / 1.16);
+    if age < 0.0 || scatter >= 1.0 { return v; }
+    // They stay in lanes before sweeping into the curve.
+    let mid = vec2f(path.x, sign(path.y) * 42.0);
+    var p = mix(mix(path.xy, mid, u), mix(mid, q, u), u);
+    p.x += sin(u * TAU) * 12.0 * sign(path.y);
+    let arc = sin(scatter * 3.14159);
+    let lane = floor(m.w * 7.0) - 3.0;
+    p = mix(p, vec2f(0.0), scatter);
+    p.y += arc * (lane * 5.0 + 8.0 * cos(m.y)) - 0.38 * arc * q.y;
+    p.x += arc * (lane * 2.0 + 8.0 * sin(m.y));
+    let k = ease((age - 2.95) / 0.44);
+    let size = mix(mix(0.45 + 0.14 * m.x, m.z, k), 0.72, scatter);
+    v.world = p + corner(id % 6u) * size * 0.5;
+    let y = (1.0 - u) * (6.32 + m.x * 12.0) * 4.0 * u + 3.5 * (1.0 - k);
+    var c = clip(vec3f(v.world.x, y, v.world.y));
+    // Over everything.
+    c.z = 0.0;
+    v.at = c;
+    v.a = vec3f(k * select(1.0, 1.0 - smoothstep(0.0, 0.024, scatter), scatter > 0.0), m.x, smoothstep(0.0, 0.34, age));
+    return v;
+}
+@fragment fn fs_crowd(v: Gold) -> @location(0) vec4f {
+    let q = svg(v.world);
+    let aa = max(length(fwidth(q)) * 0.53, 0.002);
+    let e = rings(q);
+    let cover = line(max(e.x, min(-e.y, max(e.z + 0.35, 0.35 - e.w))), aa);
+    let c = mix(YEL * (0.72 + 0.4 * v.a.y), rim(q, e, aa), v.a.x);
+    let a = v.a.z * mix(1.0, cover, v.a.x);
+    if !art() { return vec4f(c, a); }
+    return vec4f(nearest(c + (bayer(v.at) - 0.5) * 0.05), step(0.5, a));
+}
