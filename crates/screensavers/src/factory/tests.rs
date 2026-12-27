@@ -79,6 +79,7 @@ fn a_minute_of_frames_stays_in_its_data() {
                             "vs_light" => (4, world.lights.1),
                             "vs_smoke" => (4, world.puffs.1),
                             "vs_crowd" => (4, world.crowd.1),
+                            "vs_crowd_eco" => (4, world.crowd.1 / 2),
                             "vs_ink" => (4, f.ink.len() as u32),
                             _ if d.quads => (4, u32::MAX / 4),
                             _ => (3, u32::MAX / 3),

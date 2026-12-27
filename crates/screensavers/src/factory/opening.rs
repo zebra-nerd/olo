@@ -65,8 +65,8 @@ impl Sheet<'_> {
 }
 
 /// The rectangles of a moment, in the order they are painted. `half`: half
-/// the height the camera sees.
-pub fn draw(out: &mut Vec<Ink>, t: f64, w: f64, h: f64, half: f64, c: &Palette) {
+/// the height the camera sees. `eco`: skip decorative sub-frames in the outer grid.
+pub fn draw(out: &mut Vec<Ink>, t: f64, w: f64, h: f64, half: f64, c: &Palette, eco: bool) {
     out.clear();
     if !shows(t) {
         return;
@@ -87,7 +87,7 @@ pub fn draw(out: &mut Vec<Ink>, t: f64, w: f64, h: f64, half: f64, c: &Palette) 
     } else if t < 7.0 {
         square(&mut s, t, unit, weight, hair, home, c.line);
     } else {
-        army(&mut s, t, h / (2.0 * half), unit, weight, hair, c);
+        army(&mut s, t, h / (2.0 * half), unit, weight, hair, c, eco);
     }
 }
 
@@ -133,7 +133,7 @@ fn square(s: &mut Sheet, t: f64, unit: f64, weight: f64, hair: f64, home: f64, w
 }
 
 /// `p`: pixels to a unit of the plan.
-fn army(s: &mut Sheet, t: f64, p: f64, unit: f64, weight: f64, hair: f64, c: &Palette) {
+fn army(s: &mut Sheet, t: f64, p: f64, unit: f64, weight: f64, hair: f64, c: &Palette, eco: bool) {
     let ramp = |a: f64, b: f64| smooth(t, a, b);
     let age = t - 7.0;
     if age < 1.5 {
@@ -210,6 +210,9 @@ fn army(s: &mut Sheet, t: f64, p: f64, unit: f64, weight: f64, hair: f64, c: &Pa
                 let (x, y) = (i as f64 * 8.0 * p, j as f64 * 8.0 * p);
                 s.frame(x, y, round(3.54 * p), hair, c.line, 0.54 * a);
                 let v = ramp(12.8 + far * 0.7, 13.5 + far * 0.7);
+                if eco {
+                    continue;
+                }
                 for u in [-1.0, 1.0] {
                     for b in [-1.0, 1.0] {
                         let (x, y) = (x + u * 2.0 * p, y + b * 2.0 * p);

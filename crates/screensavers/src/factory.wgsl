@@ -135,9 +135,11 @@ fn solid(c: vec3f, p: vec4f) -> vec4f {
     return vec4f(nearest(c + (bayer(p) - 0.5) * 0.05), 1.0);
 }
 fn light(c: vec3f, p: vec4f) -> vec4f {
+    if !art() { return vec4f(max(c, vec3f(0.0)), 1.0); }
     return vec4f(floor(max(c - 0.09, vec3f(0.0)) * 1.1 * 4.0 + bayer(p)) / 4.0, 1.0);
 }
 fn veil(c: vec3f, a: f32, p: vec4f) -> vec4f {
+    if !art() { return vec4f(c, saturate(a)); }
     if a < bayer(p) { discard; }
     return vec4f(nearest(c), 1.0);
 }
@@ -303,6 +305,39 @@ struct Panel {
     var glow = 0.8 * exp(-max(v.a.y - v.p.y, 0.0) * 4.5);
     if roof { glow = 0.7 * step(v.a.y - v.p.y, 0.04) * (1.0 - smoothstep(0.6, 2.2, ed)) * room; }
     return solid(v.bias + v.gain * mix(col, blue() * 1.36, v.a.z * glow), v.at);
+}
+// Simplified box shader for Economic mode: skips per-pixel panel seam hashes,
+// vents, lamps, recessed windows, and 28-colour quantization.
+@fragment fn fs_box_eco(v: Panel) -> @location(0) vec4f {
+    let t = now();
+    let fw = max(fwidth(v.uv), vec2f(1e-5));
+    let roof = v.n.y > 0.5;
+    let s = v.a.x;
+    let e = min(v.uv, v.size - v.uv) / fw;
+    let ed = min(e.x, e.y);
+    let room = smoothstep(3.0, 14.0, min(v.size.x / fw.x, v.size.y / fw.y));
+    var c: vec3f;
+    if v.paint > 2.5 { c = mix(plate(), steel(), 0.25 + 0.3 * s); }
+    else if v.paint > 1.5 {
+        let st = step(0.5, fract((v.uv.x + v.uv.y) * 2.6));
+        c = mix(steel() * 0.54, mix(INK, white() * 0.56, st), 1.0 - smoothstep(0.2, 0.5, (fw.x + fw.y) * 2.0));
+    }
+    else if s < 0.5 { c = mix(plate(), steel(), s * 2.0); }
+    else if s < 0.72 { c = steel(); }
+    else if s < 0.94 { c = blue(); }
+    else { c = white(); }
+    var col = c * lamp(v.n);
+    if !roof { col *= mix(0.42, 1.0, saturate(v.p.y / 3.5)); }
+    if v.paint > 0.5 && v.paint < 1.5 {
+        let flicker = 0.8 + 0.2 * sin(t * 7.0 + v.a.w * 40.0) * sin(t * 3.1 + v.a.w * 17.0);
+        let m = min(v.uv, v.size - v.uv) / v.size;
+        col = mix(hot(), core(), smoothstep(0.0, 0.5, min(m.x, m.y)) * flicker) * (1.15 + 0.45 * flicker);
+    } else {
+        col = mix(col, edge(), (1.0 - smoothstep(0.6, 1.6, ed)) * select(0.2, 0.42, roof) * room);
+    }
+    var glow = 0.8 * exp(-max(v.a.y - v.p.y, 0.0) * 4.5);
+    if roof { glow = 0.7 * step(v.a.y - v.p.y, 0.04) * (1.0 - smoothstep(0.6, 2.2, ed)) * room; }
+    return vec4f(v.bias + v.gain * mix(col, blue() * 1.36, v.a.z * glow), 1.0);
 }
 
 // ------------------------------------------------------------ gears
@@ -1168,6 +1203,56 @@ fn print_bay(v: Bay, density: vec2f) -> vec3f {
 @fragment fn fs_bay(v: Bay) -> @location(0) vec4f {
     return solid(print_bay(v, max(fwidth(v.l), vec2f(1e-5))), v.at);
 }
+// Simplified flat-plan bay for Economic mode: skips atan2 gear teeth and micro ticks.
+@fragment fn fs_plan_bay_eco(v: Bay) -> @location(0) vec4f {
+    let density = max(fwidth(v.l), vec2f(1e-5));
+    let p = v.l / v.b.xy;
+    let front = p.y * 0.5 + 0.5;
+    if front > v.a.w { return vec4f(ground(), 1.0); }
+    let k = v.a.x;
+    let s = (v.b.xy - abs(v.l)) / density;
+    let ed = min(s.x, s.y);
+    let r = max(abs(p.x), abs(p.y));
+    let ink = mix(steel(), white(), 0.45);
+    var c = mix(ground(), plate(), 0.76);
+    if ed < 1.0 { c = mix(steel(), ink, 0.52); }
+    else if r < 0.81 {
+        c = mix(plate(), v.paint, 0.77);
+        if k < 0.5 {
+            let a = length(p);
+            if a > 0.72 { c = ground(); }
+            else if a < 0.12 { c = white(); }
+            else if a < 0.38 { c = ink; }
+            else { c = mix(ink, blue(), v.a.y); }
+        } else if k < 1.5 {
+            if abs(p.x) < 0.53 && abs(p.y) < 0.51 { c = select(ink, plate(), abs(p.y) < 0.34); }
+            if abs(p.x) < 0.32 && abs(p.y) < 0.17 { c = blue(); }
+        } else if k < 2.5 {
+            let b = length(abs(p) - 0.38);
+            if b > 0.345 { c = plate(); } else if b > 0.20 { c = v.paint; } else { c = ground(); }
+        } else if abs(p.x) < 0.6 && abs(p.y) < 0.54 { c = select(steel(), ground(), fract(p.x * 2.4 + 0.19) < 0.42); }
+    }
+    if v.mood.x < 1.0 {
+        var first = ground();
+        if ed < 1.5 { first = white(); } else if ed < 3.0 { first = blue(); }
+        c = mix(first, c, v.mood.x);
+    }
+    c = mix(mix(c, ground(), v.mood.y), blue(), v.mood.z);
+    if now() > 22.0 { c = waves(c, length(v.world), r); }
+    return vec4f(mix(ground(), c, v.mood.w), 1.0);
+}
+// Simplified 3D ground pad for Economic mode under buildings.
+@fragment fn fs_bay_eco(v: Bay) -> @location(0) vec4f {
+    let t = now();
+    let p = v.l / v.b.xy;
+    let r = max(abs(p.x), abs(p.y));
+    var c = mix(ground(), plate(), 0.72);
+    if r > 0.88 { c = mix(plate(), steel(), 0.45); }
+    c = waves(c, length(v.world), r);
+    var fog = 0.0;
+    if t > 28.0 { fog = haziness(vec3f(v.world.x, 0.0, v.world.y)) * smoothstep(28.0, 30.0, t) * (1.0 - smoothstep(50.0, 51.25, t)); }
+    return vec4f(mix(c, mix(ground(), sky(), 0.42), fog), 1.0);
+}
 
 // All distances in the mark are in olo-mark.svg's units. The point is
 // turned, keeping the ellipses' axes and both holes' centres.
@@ -1350,10 +1435,10 @@ fn mark_finish(v: Bay, d: f32, paint: vec3f, f: f32) -> vec4f {
 }
 // The gold of the mark is a crowd.
 struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location(1) @interpolate(flat) a: vec3f }
-@vertex fn vs_crowd(@builtin(vertex_index) id: u32) -> Gold {
+fn crowd_vertex(agent_i: u32, ci: u32, quad_scale: vec2f) -> Gold {
     var v: Gold;
     v.at = GONE;
-    let i = base(12u) + (id >> 2u) * 2u;
+    let i = base(12u) + agent_i * 2u;
     let path = b_kept[i];
     let m = b_kept[i + 1u];
     let t = now();
@@ -1373,7 +1458,8 @@ struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location
     p.x += arc * (lane * 2.0 + 8.0 * sin(m.y));
     let k = ease((age - 2.95) / 0.44);
     let size = mix(mix(0.45 + 0.14 * m.x, m.z, k), 0.72, scatter);
-    v.world = p + corner(id & 3u) * size * 0.5;
+    let scale = mix(vec2f(1.0), quad_scale, k * (1.0 - scatter));
+    v.world = p + corner(ci) * size * scale * 0.5;
     let y = (1.0 - u) * (6.32 + m.x * 12.0) * 4.0 * u + 3.5 * (1.0 - k);
     var c = clip(vec3f(v.world.x, y, v.world.y));
     // Over everything.
@@ -1382,6 +1468,8 @@ struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location
     v.a = vec3f(k * select(1.0, 1.0 - smoothstep(0.0, 0.024, scatter), scatter > 0.0), m.x, smoothstep(0.0, 0.34, age));
     return v;
 }
+@vertex fn vs_crowd(@builtin(vertex_index) id: u32) -> Gold { return crowd_vertex(id >> 2u, id & 3u, vec2f(1.0)); }
+@vertex fn vs_crowd_eco(@builtin(vertex_index) id: u32) -> Gold { return crowd_vertex((id >> 2u) * 2u, id & 3u, vec2f(1.08, 2.08)); }
 @fragment fn fs_crowd(v: Gold) -> @location(0) vec4f {
     let q = svg(v.world);
     let aa = max(length(fwidth(q)) * 0.53, 0.002);
