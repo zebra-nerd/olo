@@ -25,6 +25,9 @@ struct Inputs {
 pub(super) struct Direct {
     pub view: gpu::TextureView,
     pub format: gpu::TextureFormat,
+    /// Optional sub-rectangle `[w, h]` inside the swapchain when `wp_viewport`
+    /// scales the direct render up in the compositor.
+    pub area: Option<[u32; 2]>,
 }
 
 /// A picture's unchanging data on the GPU.
@@ -118,7 +121,7 @@ impl Target {
     /// sampler. The normal image pipeline handles clipping and gamut.
     /// Larger pixels fill the bounds from the middle: what is over at the
     /// edges is cut evenly.
-    pub(super) fn sprite(&self, surface: &PaintSurface, pixel: u32, opacity: f32) -> (gpu::TextureView, PolychromeSprite) {
+    pub(super) fn sprite(&self, surface: &PaintSurface, pixel: u32, smooth: bool, opacity: f32) -> (gpu::TextureView, PolychromeSprite) {
         let tile = AtlasTile {
             texture_id: AtlasTextureId { index: 0, kind: AtlasTextureKind::Polychrome },
             tile_id: TileId(0),
@@ -134,7 +137,7 @@ impl Target {
         }
         let sprite = PolychromeSprite {
             order: surface.order,
-            nearest: u32::from(pixel > 1),
+            nearest: u32::from(pixel > 1 && !smooth),
             grayscale: false,
             opacity,
             bounds,
@@ -265,12 +268,13 @@ impl Pictures {
         }
         let [r, g, b] = picture.ground;
         let depth_stencil = target.depth.map(|(_, view)| gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::White), finish_op: gpu::FinishOp::Discard });
-        let mut pass = encoder.render(
+        let mut pass = encoder.render_area(
             "shaded picture",
             gpu::RenderTargetSet {
                 colors: &[gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::Custom([r, g, b, 1.0])), finish_op: gpu::FinishOp::Store }],
                 depth_stencil,
             },
+            direct.and_then(|d| d.area),
         );
         let mut at = 0;
         while at < self.order.len() {

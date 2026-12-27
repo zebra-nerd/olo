@@ -166,6 +166,15 @@ impl super::CommandEncoder {
         self.pass(super::PassKind::Compute)
     }
 
+    pub fn render_area(
+        &mut self,
+        label: &str,
+        targets: crate::RenderTargetSet,
+        _area: Option<[u32; 2]>,
+    ) -> super::PassEncoder<super::RenderPipeline> {
+        self.render(label, targets)
+    }
+
     pub fn render(
         &mut self,
         label: &str,

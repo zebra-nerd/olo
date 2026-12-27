@@ -2040,6 +2040,10 @@ pub struct ShadePicture {
     pub pixel: u32,
     /// Whether the picture needs a depth buffer. Flat 2D scenes skip it.
     pub depth: bool,
+    /// When true and `pixel > 1`, a full-screen sole picture renders straight
+    /// into a top-left sub-rectangle of the swapchain and lets the compositor
+    /// scale it up via `wp_viewport`.
+    pub viewport_scale: bool,
     /// What it starts as, in sRGB: far cheaper than a draw that paints it.
     pub ground: [f32; 3],
     /// What stays the same from one frame to the next, as b_kept: copied

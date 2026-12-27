@@ -149,13 +149,14 @@ fn shaded_sprite(
     target: &Target,
     surface: &crate::PaintSurface,
     pixel: u32,
+    smooth: bool,
     opacity: f32,
     globals: GlobalParams,
     s_sprite: gpu::Sampler,
     belt: &mut BufferBelt,
     gpu: &gpu::Context,
 ) -> ShaderPolySpritesData {
-    let (t_sprite, sprite) = target.sprite(surface, pixel, opacity);
+    let (t_sprite, sprite) = target.sprite(surface, pixel, smooth, opacity);
     // SAFETY: the same packed sprite as in an ordinary picture batch.
     let b_poly_sprites = unsafe { belt.alloc_typed(&[sprite], gpu) };
     ShaderPolySpritesData { globals, s_sprite, t_sprite, b_poly_sprites }
@@ -539,6 +540,12 @@ pub struct BladeRenderer {
     /// Olo: the part of the swapchain drawn in: all of it, or less while
     /// it has room to grow (`update_drawable_size_within`).
     drawn: gpu::Extent,
+    /// Olo: when a sole full-screen shaded picture requests `viewport_scale`,
+    /// the top-left sub-rectangle of the swapchain rendered for `wp_viewport`.
+    viewport_scaled: Option<gpu::Extent>,
+    /// True after `viewport_scaled` transitions so the next frame drops any
+    /// stale partial-damage rects.
+    viewport_changed: bool,
     pipelines: Arc<BladePipelines>,
     pipeline_cache: Arc<Mutex<PipelineCache>>,
     instance_belt: BufferBelt,
@@ -679,6 +686,8 @@ impl BladeRenderer {
             gamut: crate::Gamut::Srgb,
             window: handles,
             pictures: Pictures::default(),
+            viewport_scaled: None,
+            viewport_changed: false,
             yuv: std::collections::HashMap::new(),
             yuv_belt: BufferBelt::new(BufferBeltDescriptor { memory: gpu::Memory::Upload, min_chunk_size: 0x100000, alignment: 0x40 }),
             yuv_retired: Vec::new(),
@@ -918,6 +927,35 @@ impl BladeRenderer {
         Size { width: DevicePixels(self.drawn.width as i32), height: DevicePixels(self.drawn.height as i32) }
     }
 
+    /// Olo: the source rectangle in the swapchain for `wp_viewport` on `scene`.
+    /// When a sole full-screen shaded picture asks for `viewport_scale` with
+    /// `pixel > 1`, renders directly into a smaller top-left sub-rectangle
+    /// and lets the compositor scale it up.
+    pub fn source_size_for(&mut self, scene: &Scene, has_viewport: bool) -> Size<DevicePixels> {
+        let next = if has_viewport && self.gamut == crate::Gamut::Srgb && scene.len() == 1 {
+            match scene.batches().next() {
+                Some(PrimitiveBatch::Surfaces([first])) if fills(first, self.drawn.width, self.drawn.height) => match &first.frame {
+                    crate::SurfaceFrame::Paint(picture, 1.0) if picture.viewport_scale && picture.pixel > 1 => Some(gpu::Extent {
+                        width: self.drawn.width.div_ceil(picture.pixel).clamp(1, self.drawn.width),
+                        height: self.drawn.height.div_ceil(picture.pixel).clamp(1, self.drawn.height),
+                        depth: 1,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if next != self.viewport_scaled {
+            self.viewport_scaled = next;
+            self.viewport_changed = true;
+            self.images.clear();
+        }
+        let ext = next.unwrap_or(self.drawn);
+        Size { width: DevicePixels(ext.width as i32), height: DevicePixels(ext.height as i32) }
+    }
+
     /// Olo: whether the swapchain is bigger than what's drawn (room left
     /// from a resize).
     pub fn has_room(&self) -> bool {
@@ -938,6 +976,8 @@ impl BladeRenderer {
         if always_resize || gpu_size != self.surface_config.size {
             self.wait_for_gpu();
             self.surface_config.size = gpu_size;
+            self.viewport_scaled = None;
+            self.viewport_changed = true;
             // (A resting one stays so, at its new size: made as it wakes.)
             if !self.resting {
                 let before = self.surface.info();
@@ -1195,7 +1235,15 @@ impl BladeRenderer {
             self.begun = None;
             return false;
         }
-        let Some((frame, part, shown)) = self.begun.take().or_else(|| self.acquire(None)) else { return false };
+        let Some((frame, mut part, mut shown)) = self.begun.take().or_else(|| self.acquire(None)) else { return false };
+        if std::mem::take(&mut self.viewport_changed) {
+            part = None;
+            shown = None;
+        }
+        if let Some(ext) = self.viewport_scaled {
+            part = None;
+            shown = Some(vec![[0, 0, ext.width as i32, ext.height as i32]]);
+        }
         self.prepare_subpixel_sprites(scene);
         self.command_encoder.start();
         if super::gpu_timings() {
@@ -1280,7 +1328,13 @@ impl BladeRenderer {
             },
             _ => None,
         };
-        let direct = (under == Some(1)).then(|| Direct { view: frame.texture_view(), format: self.surface.info().format });
+        let direct = match (under, self.viewport_scaled) {
+            (Some(1), None) => Some(Direct { view: frame.texture_view(), format: self.surface.info().format, area: None }),
+            (Some(p), Some(ext)) if p > 1 && scene.len() == 1 => {
+                Some(Direct { view: frame.texture_view(), format: self.surface.info().format, area: Some([ext.width, ext.height]) })
+            }
+            _ => None,
+        };
         self.pictures.prepare(scene, &self.gpu, &mut self.command_encoder, &mut self.instance_belt, direct);
 
         let globals = GlobalParams {
@@ -1456,7 +1510,7 @@ impl BladeRenderer {
                                         continue;
                                     }
                                     let mut draw = pass.with(if first && under.is_some() { &self.pipelines.pictures } else { &self.pipelines.poly_sprites });
-                                    draw.bind(0, &shaded_sprite(target, surface, picture.pixel, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
+                                    draw.bind(0, &shaded_sprite(target, surface, picture.pixel, picture.viewport_scale, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
                                     each_part!(draw, draw.draw(0, 4, 0, 1));
                                 }
                                 crate::SurfaceFrame::Video(frame) => {
@@ -1686,6 +1740,7 @@ mod tests {
                 shader: SHADER,
                 pixel: 1,
                 depth: true,
+                viewport_scale: false,
                 kept: None,
                 ground: [0.0; 3],
                 data: Box::new([[red, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]),
@@ -1983,7 +2038,7 @@ impl OffscreenRenderer {
                             let target = &self.pictures.targets[next_picture];
                             next_picture += 1;
                             let mut draw = pass.with(&self.pipelines.poly_sprites);
-                            draw.bind(0, &shaded_sprite(target, surface, picture.pixel, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &gpu));
+                            draw.bind(0, &shaded_sprite(target, surface, picture.pixel, picture.viewport_scale, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &gpu));
                             draw.draw(0, 4, 0, 1);
                         }
                     }

@@ -69,6 +69,9 @@ pub struct Shading<'a> {
     pub pixel: u32,
     /// Whether the picture needs a depth buffer.
     pub depth: bool,
+    /// Render directly into a smaller swapchain sub-rectangle and let the
+    /// compositor scale it up when `pixel > 1` and nothing is drawn over it.
+    pub viewport_scale: bool,
     /// What shows where nothing is drawn, in sRGB.
     pub ground: [f32; 3],
     /// Rows that stay the same from frame to frame, given to the GPU once
@@ -86,7 +89,7 @@ pub trait Canvas {
     /// Draw a scene in the device pixels of `r` with the supplied WGSL
     /// program. The caller draws a simpler version on a canvas without it.
     fn shade(&self, r: Rect, shader: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
-        self.shade_scene(r, &Shading { shader, pixel: 1, depth: true, ground: [0.0; 3], kept: None, data, draws })
+        self.shade_scene(r, &Shading { shader, pixel: 1, depth: true, viewport_scale: false, ground: [0.0; 3], kept: None, data, draws })
     }
     /// The same with larger pixels or with data that stays on the GPU.
     fn shade_scene(&self, _r: Rect, _scene: &Shading) -> bool {

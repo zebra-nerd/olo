@@ -2750,10 +2750,11 @@ impl PlatformWindow for WaylandWindow {
             return false;
         }
         let mut state = self.borrow_mut();
-        // Olo: the part of the buffer drawn in (all of it, or less while
-        // it has room from a resize), shown one buffer pixel to a device
-        // pixel; set as the frame goes (the present commits it).
-        let drawn = state.renderer.drawn_size();
+        // Olo: the part of the buffer drawn in (all of it, less while it has
+        // room from a resize, or a smaller sub-rectangle for a viewport-scaled
+        // shaded picture); set as the frame goes (the present commits it).
+        let has_viewport = state.viewport.is_some();
+        let drawn = state.renderer.source_size_for(scene, has_viewport);
         if state.viewport_source != Some(drawn)
             && let Some(viewport) = &state.viewport
         {

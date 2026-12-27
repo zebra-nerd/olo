@@ -269,7 +269,16 @@ impl Canvas for KitCanvas<'_, '_> {
             .collect();
         self.push(Cmd::Shade(
             b(rect),
-            Arc::new(kit::ShadePicture { shader: scene.shader, pixel: scene.pixel, depth: scene.depth, ground: scene.ground, kept: scene.kept.cloned(), data: scene.data.into(), draws }),
+            Arc::new(kit::ShadePicture {
+                shader: scene.shader,
+                pixel: scene.pixel,
+                depth: scene.depth,
+                viewport_scale: scene.viewport_scale,
+                ground: scene.ground,
+                kept: scene.kept.cloned(),
+                data: scene.data.into(),
+                draws,
+            }),
         ));
         true
     }

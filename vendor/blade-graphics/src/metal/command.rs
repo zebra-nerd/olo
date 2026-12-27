@@ -218,6 +218,15 @@ impl super::CommandEncoder {
         }
     }
 
+    pub fn render_area(
+        &mut self,
+        label: &str,
+        targets: crate::RenderTargetSet,
+        _area: Option<[u32; 2]>,
+    ) -> super::RenderCommandEncoder {
+        self.render(label, targets)
+    }
+
     pub fn render(
         &mut self,
         label: &str,
