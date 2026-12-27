@@ -745,7 +745,7 @@ fn flight(rnd: &Random, giant: bool, path: &[Step], high: &[&Plot]) -> Option<([
 }
 
 impl World {
-    pub fn new(mut tr: Traits, path: &[Step]) -> World {
+    pub fn new(mut tr: Traits, path: &[Step], rich: bool) -> World {
         let rnd = Random::new(if tr.classic() { 20_261_227 } else { tr.seed });
         let mut cutter = Cutter { rnd: &rnd, traits: &tr, leaves: Vec::new(), cuts: Vec::new() };
         for i in 0..20 {
@@ -1134,7 +1134,7 @@ impl World {
             cull: Travellers::new(&agents[local..], fixed - local),
             nearest: [false, true].map(|closing| {
                 let first = keep.rows.len() as u32;
-                keep.rows.extend(nearest(&swatches(&tr, closing)));
+                keep.rows.extend(nearest(&swatches(&tr, closing, rich)));
                 first
             }),
             tiles: keep.tiles,

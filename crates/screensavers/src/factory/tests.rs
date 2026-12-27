@@ -32,7 +32,7 @@ fn a_number_is_always_the_same_factory() {
     ] {
         let traits = Traits::new(number);
         let path = fly_through(&traits);
-        let w = World::new(traits, &path);
+        let w = World::new(traits, &path, false);
         assert_eq!((w.traits.journey, w.traits.event), (journey, event), "{number}");
         assert_eq!([w.locals.sizes.len(), w.flights], made, "{number}");
     }
@@ -122,7 +122,7 @@ fn simd_cull_matches_scalar() {
         let traits = Traits::new(number);
         let route = Route::new(&traits);
         let path = fly_through(&traits);
-        let world = World::new(traits, &path);
+        let world = World::new(traits, &path, false);
         let mut s_near = Vec::new();
         let mut s_glow = Vec::new();
         let mut v_near = Vec::new();

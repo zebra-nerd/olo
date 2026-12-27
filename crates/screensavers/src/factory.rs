@@ -54,13 +54,15 @@ const FEW: usize = 64;
 /// The most agents walking the avenues.
 const ARMY: usize = 9000;
 /// The first rows of the shader's data, before the instances.
-const HEADER: usize = 62;
+const HEADER: usize = 34 + colours::SWATCHES;
 /// Where the instances of each kind start is written from this row on.
-const BASES: usize = 54;
+const BASES: usize = 26;
 /// Half the frames of a 60 Hz display.
 const HALF: f64 = 1.0 / 30.0;
 /// The rows of the small pictures the thresholds of detail are for.
 const ROWS: f64 = 256.0;
+/// The rows of Normal's own.
+const FINE: f64 = 360.0;
 
 /// A minute's show. What needs no plan can start before it is made.
 struct Show {
@@ -71,14 +73,14 @@ struct Show {
 }
 
 impl Show {
-    fn new(number: u32) -> Show {
+    fn new(number: u32, mode: Mode) -> Show {
         let traits = Traits::new(number);
         let (send, coming) = channel();
         let of = traits.clone();
         // Without a thread the show goes on without its machines.
         let _ = std::thread::Builder::new().name("factory".into()).spawn(move || {
             let path = route::fly_through(&of);
-            let _ = send.send(World::new(of, &path));
+            let _ = send.send(World::new(of, &path, mode == Mode::Normal));
         });
         Show { route: Route::new(&traits), traits, world: None, coming }
     }
@@ -164,12 +166,13 @@ fn courier_parts() -> Vec<[f32; 4]> {
 fn chunk(mode: Mode, t: f64, w: u32, h: u32) -> u32 {
     let whole = |rows: f64| (w.min(h) as f64 / rows).round().max(1.0) as u32;
     let flat = !(TILT..54.95).contains(&t);
+    let rows = if mode == Mode::Normal { FINE } else { ROWS };
     match mode {
         Mode::Ultra => 1,
         Mode::Normal if flat => 1,
         Mode::Economic if flat => whole(1080.0),
-        _ if t < 26.45 && whole(256.0) > 2 => whole(256.0).div_ceil(2),
-        _ => whole(256.0),
+        _ if t < 26.45 && whole(rows) > 2 => whole(rows).div_ceil(2),
+        _ => whole(rows),
     }
 }
 
@@ -252,7 +255,7 @@ impl Factory {
     fn new(fixed: Option<u32>, mode: Mode, seed: u64) -> Factory {
         let mut rng = Rng::new(seed);
         let number = fixed.unwrap_or_else(|| (rng.next_u64() >> 32) as u32);
-        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), near_ids: Vec::new(), glow_ids: Vec::new(), listed: Vec::new(), sparse: false }
+        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number, mode), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), near_ids: Vec::new(), glow_ids: Vec::new(), listed: Vec::new(), sparse: false }
     }
 
     /// A number whose factory is none of the last two journeys, in another
@@ -289,7 +292,7 @@ impl Factory {
         // Only as this one ends, so there are hardly ever two.
         if self.fixed.is_none() && self.next.is_none() && self.time > 55.0 {
             let number = self.another();
-            self.next = Some(Show::new(number));
+            self.next = Some(Show::new(number, self.mode));
         }
     }
 
@@ -413,6 +416,7 @@ impl Factory {
         let t = self.now();
         let eco = self.mode == Mode::Economic;
         let ultra = self.mode == Mode::Ultra;
+        let fine = !eco;
         let inked = opening::shows(t) && !(16.25..59.12).contains(&t);
         let mut pixel = chunk(self.mode, t, w, h);
         if inked && pixel > 1 {
@@ -491,24 +495,24 @@ impl Factory {
         let mut near = 0;
         if hardware {
             let n = of(self.show.world.as_ref(), |w| w.wheels);
-            self.put("vs_ring", if ultra { "fs_ring_ultra" } else { "fs_ring" }, 0, n * 1008, Opaque);
+            self.put("vs_ring", if fine { "fs_ring_fine" } else { "fs_ring" }, 0, n * 1008, Opaque);
             if carrier {
                 self.here(Of::Courier);
                 let parts = courier_parts();
                 let n = parts.len() as u32 / 2;
                 self.data.extend(parts);
-                self.put("vs_courier", if ultra { "fs_courier_ultra" } else { "fs_courier" }, 0, n * 24, Opaque);
+                self.put("vs_courier", if fine { "fs_courier_fine" } else { "fs_courier" }, 0, n * 24, Opaque);
             }
             if eco {
                 self.listed(Of::BoxList, |w| &w.boxes, &seen, 3.4, ["vs_box_listed", "fs_box"], 12);
             } else if ultra {
-                self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4 * rows.max(1.0), ["vs_box", "fs_box_ultra"], 12, Opaque);
+                self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4 * rows.max(1.0), ["vs_box", "fs_box_fine"], 12, Opaque);
             } else {
-                self.tiles(|w| &w.boxes, &seen_box, any.clone(), 3.4, ["vs_box", "fs_box"], 12, Opaque);
+                self.tiles(|w| &w.boxes, &seen_box, any.clone(), 3.4, ["vs_box", "fs_box_fine"], 12, Opaque);
             }
             self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
-            if ultra {
-                self.tiles(|w| &w.drums, &seen, any.clone(), 28.0 * q, ["vs_drum_ultra", "fs_drum_ultra"], 144, Opaque);
+            if fine {
+                self.tiles(|w| &w.drums, if ultra { &seen } else { &seen_tile }, any.clone(), 28.0 * q, ["vs_drum_fine", "fs_drum_fine"], 144, Opaque);
             } else {
                 self.tiles(|w| &w.drums, &seen_tile, any.clone(), 28.0 * q, ["vs_drum", "fs_drum"], 72, Opaque);
             }
@@ -563,7 +567,7 @@ impl Factory {
             let belt_seen = if plan || eco || ultra { &seen_tile } else { &seen };
             self.tiles(|w| &w.belts, belt_seen, near_b..inf, 0.0, ["vs_belt", belt_fs], 12, Opaque);
             self.tiles(|w| &w.belts, belt_seen, low..near_b, 0.0, ["vs_belt_far", belt_fs], 12, Opaque);
-            let flat_prog = if ultra && !plan { ["vs_belt_flat_ultra", "fs_belt_flat_ultra"] } else { ["vs_belt_flat", belt_fs] };
+            let flat_prog = if fine && !plan { ["vs_belt_flat_fine", "fs_belt_flat_fine"] } else { ["vs_belt_flat", belt_fs] };
             self.tiles(|w| &w.belts, belt_seen, 0.0..low, 0.0, flat_prog, 4, Opaque);
         }
         if !plan && !seal_first {
@@ -571,20 +575,20 @@ impl Factory {
         }
         // (From above, and round the mark, there is only the ground.)
         if !ultra && t > 26.25 && t < 54.6 {
-            self.put_mode("vs_sky", "fs_sky", 0, 3, Opaque, false);
+            self.put_mode("vs_sky", if fine { "fs_sky_fine" } else { "fs_sky" }, 0, 3, Opaque, false);
         }
         if hardware {
             if eco {
                 self.listed(Of::CardList, |w| &w.cards, &seen, 8.0 * q, ["vs_card_listed", "fs_card"], 4);
             } else if ultra {
                 let blend = if msaa { ShadeBlend::AlphaToCoverage } else { Opaque };
-                self.tiles(|w| &w.cards, &seen, any.clone(), 9.5 * q, ["vs_card_ultra", "fs_card_ultra"], 4, blend);
+                self.tiles(|w| &w.cards, &seen, any.clone(), 9.5 * q, ["vs_card_fine", "fs_card_fine"], 4, blend);
             } else {
-                self.tiles(|w| &w.cards, &seen_tile, any.clone(), 8.0 * q, ["vs_card", "fs_card"], 4, Opaque);
+                self.tiles(|w| &w.cards, &seen_tile, any.clone(), 8.0 * q, ["vs_card_fine", "fs_card_fine"], 4, Opaque);
             }
         }
         if ultra && t > 26.25 && t < 54.6 {
-            self.put_mode("vs_sky", "fs_sky_ultra", 0, 3, Opaque, false);
+            self.put_mode("vs_sky", "fs_sky_fine", 0, 3, Opaque, false);
         }
         self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
         if t > 28.0 && t < 51.4 {
@@ -603,14 +607,14 @@ impl Factory {
         // Light comes last, over everything it can reach.
         if let Some(event) = self.show.world.as_ref().map(|w| w.traits.event) {
             if t > 27.9 && t < 52.2 {
-                self.put("vs_aura", if ultra { "fs_aura_ultra" } else { "fs_aura" }, 0, if carrier { 24 } else { 16 }, Additive);
+                self.put("vs_aura", if fine { "fs_aura_fine" } else { "fs_aura" }, 0, if carrier { 24 } else { 16 }, Additive);
             }
             if t > 30.0 && t < 50.0 {
                 self.put("vs_chips", "fs_chips", 0, 240 * 4, Additive);
             }
             if t > 29.0 && t < 51.4 {
                 let n = of(self.show.world.as_ref(), |w| w.lights);
-                self.put("vs_light", if ultra { "fs_light_ultra" } else { "fs_light" }, 0, n * 4, Additive);
+                self.put("vs_light", if fine { "fs_light_fine" } else { "fs_light" }, 0, n * 4, Additive);
             }
             if t > 21.3 && t < 53.7 {
                 self.tiles(|w| &w.locals, &seen_tile, any, 0.0, ["vs_glow_local", "fs_glow"], 4, Additive);
@@ -643,7 +647,7 @@ impl Factory {
         d[6] = row([smooth(t, 51.3, 53.6), c.near, c.focal, body]);
         // Off the avenue its own light is out of the way.
         let street = if tr.spire() || tr.wheel() { 1e4 } else { 16.0 };
-        d[7] = row([is(art), if tr.back { -1.0 } else { 1.0 }, (tr.seed % 997) as f64 / 997.0, street]);
+        d[7] = row([is(art) * if self.mode == Mode::Normal { 2.0 } else { 1.0 }, if tr.back { -1.0 } else { 1.0 }, (tr.seed % 997) as f64 / 997.0, street]);
         d[8] = row([is(tr.gates()), is(tr.spire()), tr.mist, blackout(t, tr.event)]);
         let turn = match (tr.gates(), tr.back) {
             (false, _) => c.back[0].atan2(c.back[2]),
@@ -659,8 +663,8 @@ impl Factory {
         for (i, ring) in tr.rings.iter().take(4).enumerate() {
             d[22 + i] = row(*ring);
         }
-        for (i, of) in colours::swatches(tr, t > 52.0).into_iter().enumerate() {
-            d[26 + i] = colour(of);
+        for (i, of) in colours::swatches(tr, t > 52.0, self.mode == Mode::Normal).into_iter().take(colours::SWATCHES).enumerate() {
+            d[34 + i] = colour(of);
         }
         if let Some(w) = &self.show.world {
             let first = [
@@ -683,9 +687,9 @@ impl Factory {
                 d[BASES + of as usize / 4][of as usize % 4] = row as f32;
             }
         }
-        d[59] = to(c.right);
-        d[60] = to(c.up);
-        d[61] = to(c.back);
+        d[31] = to(c.right);
+        d[32] = to(c.up);
+        d[33] = to(c.back);
     }
 }
 
