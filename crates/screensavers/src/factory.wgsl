@@ -117,6 +117,100 @@ fn lamp(n: vec3f) -> f32 {
     return select(0.26, 0.5, n.z > 0.5);
 }
 
+// ------------------------------------------------------------ Ultra's light
+// One key light with real shadows, the furnace nearest to each thing, the
+// great rings, and floors wet enough to give them all back.
+const SUN = vec3f(0.3403, 0.9007, 0.2702);
+const SUN_X = vec3f(0.6218, 0.0, -0.7831);
+const SUN_Y = vec3f(-0.7054, 0.4345, -0.5601);
+const SUN_DEEP = 260.0;
+const LIGHT = 98u;
+fn in_map(p: vec3f, map: u32) -> vec3f {
+    let m = b_scene[LIGHT + map];
+    return vec3f((dot(p, SUN_X) - m.x) / m.z, (dot(p, SUN_Y) - m.y) / m.z, 0.5 - (dot(p, SUN) - m.w) / SUN_DEEP);
+}
+// (`sun`, how much of the key light reaches a surface, is in shadows.wgsl.)
+// What the key light leaves of a colour that `lamp` has lit already.
+fn shaded(c: vec3f, n: vec3f, on: f32) -> vec3f {
+    let dim = mix(vec3f(0.68, 0.70, 0.78), vec3f(0.44, 0.48, 0.58), saturate(n.y));
+    return c * mix(select(vec3f(1.0), dim, dot(n, SUN) > 0.0), vec3f(1.30, 1.27, 1.20), on);
+}
+// The light of the furnace at `w` (its radius last) and of the rings.
+fn glimmer(p: vec3f, n: vec3f, w: vec4f) -> vec3f {
+    let t = now();
+    var g = vec3f(0.0);
+    if w.w > 0.0 {
+        let d = w.xyz - p;
+        let far = dot(d, d);
+        let size = w.w * w.w;
+        g = mix(hot(), core(), 0.25) * (0.22 + 0.78 * max(0.0, dot(n, d) * inverseSqrt(far + 0.01))) * 1.9 * size / (size + 0.55 * far) * (1.0 - smoothstep(20.0, 64.0, far / (size + 1.0)));
+    }
+    if gates() > 0.5 {
+        for (var i = 0u; i < 4u; i++) {
+            let o = ring(i);
+            if o.w == 0.0 { continue; }
+            let d = o.xyz - p;
+            let far = dot(d, d);
+            g += blue() * 0.62 * (0.35 + 0.65 * max(0.0, dot(n, d) * inverseSqrt(far + 0.01))) * o.w * o.w / (o.w * o.w + 1.3 * far);
+        }
+    }
+    if t > 37.2 && t < 44.6 {
+        let d = pose().xyz - vec3f(0.0, 0.7, 0.0) - p;
+        let far = dot(d, d);
+        g += mix(blue(), edge(), 0.55) * 1.5 * (0.2 + 0.8 * max(0.0, dot(n, d) * inverseSqrt(far + 0.01))) / (1.0 + 0.8 * far);
+    }
+    return g * smoothstep(28.0, 30.5, t) * (1.0 - smoothstep(50.0, 52.0, t));
+}
+fn grain(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), u.x), mix(hash(i + vec2f(0.0, 1.0)), hash(i + 1.0), u.x), u.y);
+}
+// Concrete, damp here and there: what lies on it, `c`, with its shadows and
+// what it mirrors. `fw`: units to a pixel.
+fn floor_lit(c: vec3f, p: vec3f, fw: f32, w: vec4f) -> vec3f {
+    let up = vec3f(0.0, 1.0, 0.0);
+    let on = sun(p, up);
+    let fine = 1.0 - smoothstep(0.03, 0.14, fw);
+    var rough = 0.5;
+    if fine > 0.0 { rough = mix(0.5, grain(p.xz * 5.0) * 0.6 + grain(p.xz * 19.0) * 0.4, fine); }
+    let damp = smoothstep(0.44, 0.72, grain(p.xz * 0.31) * 0.75 + rough * 0.25);
+    var out = c * (0.72 + 0.56 * rough) * mix(vec3f(0.50, 0.54, 0.64), vec3f(1.22), on);
+    out += vec3f(0.040, 0.056, 0.084) * on * (0.45 + 1.1 * rough) * (1.0 - 0.55 * damp);
+    out += (c * 0.8 + 0.055) * glimmer(p, up, w);
+    // Mirrored: the rings, each in its plane, and the sky's beam.
+    let d = normalize(p - eye());
+    let r = vec3f(d.x, -d.y, d.z);
+    let shine = (0.10 + 0.90 * pow(1.0 - r.y, 4.0)) * (0.22 + 0.78 * damp) * smoothstep(28.0, 30.5, now()) * (1.0 - smoothstep(50.0, 52.0, now()));
+    var seen = sky() * 0.30 * pow(1.0 - r.y, 5.0);
+    if gates() > 0.5 {
+        for (var i = 0u; i < 4u; i++) {
+            let o = ring(i);
+            let k = (o.z - p.z) / r.z;
+            if o.w == 0.0 || k <= 0.0 { continue; }
+            let q = p + r * k;
+            // Rough ground smears it along the way to the eye.
+            let soft = 1.0 + k * 0.05;
+            seen += mix(blue(), edge(), 0.25) * 1.5 * exp(-abs(length((q.xy - o.xy) * vec2f(1.0, 0.8 + 0.2 / soft)) / o.w - 0.80) * 9.0 / soft) / soft;
+        }
+    }
+    return out + seen * shine;
+}
+// Sheet metal close by: brushed, dirty under the copings, its paint worn
+// off at the edges. `uv` in units, `down` from the top, `rim` to the edge.
+fn worn(c: vec3f, uv: vec2f, down: f32, rim: f32, seed: f32, fw: f32) -> vec3f {
+    let fade = 1.0 - smoothstep(0.012, 0.055, fw);
+    if fade <= 0.0 { return c; }
+    let at = uv + seed * 61.0;
+    let brushed = grain(vec2f(at.x * 2.5, at.y * 58.0)) - 0.5;
+    let dirt = grain(at * 1.6) * 0.62 + grain(at * 6.1) * 0.38;
+    let drip = smoothstep(0.5, 0.86, grain(vec2f(at.x * 8.0, down * 0.6 + seed * 9.0))) * exp(-down * 0.8);
+    var out = c * (1.0 + fade * (0.20 * brushed * (1.0 - smoothstep(0.006, 0.02, fw)) - 0.42 * smoothstep(0.50, 0.80, dirt) - 0.36 * drip));
+    let chip = (1.0 - smoothstep(0.0, 0.085, rim)) * smoothstep(0.50, 0.66, grain(at * 13.0));
+    return mix(out, mix(steel(), white(), 0.35) * (0.25 + 0.9 * max(c.r, max(c.g, c.b))), chip * 0.6 * fade);
+}
+
 // ------------------------------------------------------------ pixel art
 // Few colours and an ordered dither. Solids take the nearest colour,
 // what is see-through becomes a stipple, and light comes in a few steps.
@@ -198,19 +292,26 @@ struct Sky { @builtin(position) at: vec4f, @location(0) q: vec2f }
     return solid(mix(ground(), c, deep() * (1.0 - mono())), v.at);
 }
 // Smooth full-resolution sky for Ultra mode with the 0.0.1 horizon light shaft.
-@fragment fn fs_sky_fine(v: Sky) -> @location(0) vec4f {
+fn sky_look(v: Sky, ultra: bool) -> vec3f {
     let right = b_scene[31].xyz;
     let up = b_scene[32].xyz;
     let d = normalize(right * v.q.x * aspect() / focal() + up * v.q.y / focal() - b_scene[33].xyz);
     let far = mix(ground(), sky(), 0.46);
     var c: vec3f;
     if d.y > -0.0001 { c = mix(ground() * 0.30, far, exp(-max(d.y, 0.0) * 4.6)); }
-    else { c = mix(ground(), far, haziness(eye() + d * (eye().y / -d.y))); }
+    else {
+        let p = eye() + d * (eye().y / -d.y);
+        c = ground();
+        if ultra && deep() > 0.0 { c = mix(c, floor_lit(c, p, length(p - eye()) * 2.0 / (focal() * px().y * max(0.08, -d.y)), vec4f(0.0)), smoothstep(0.0, 0.3, deep())); }
+        c = mix(c, far, haziness(p));
+    }
     let beam = mix(sky() * 1.25, blue(), smoothstep(0.35, 0.6, sky().b - sky().r));
     let shaft = pow(saturate(1.0 - abs(d.x + 0.11)), 6.0);
     c += beam * 0.28 * shaft * exp(-abs(d.y) * 9.5);
-    return solid(mix(ground(), c, deep() * (1.0 - mono())), v.at);
+    return mix(ground(), c, deep() * (1.0 - mono()));
 }
+@fragment fn fs_sky_fine(v: Sky) -> @location(0) vec4f { return solid(sky_look(v, false), v.at); }
+@fragment fn fs_sky_ultra(v: Sky) -> @location(0) vec4f { return vec4f(sky_look(v, true), 1.0); }
 
 // ------------------------------------------------------------ machines
 struct Panel {
@@ -224,12 +325,16 @@ struct Panel {
     @location(5) gain: vec3f,
     @location(6) bias: vec3f,
     @location(7) @interpolate(flat) paint: f32,
+    // The furnace nearest to it, and its radius.
+    @location(8) @interpolate(flat) warm: vec4f,
 }
 @vertex fn vs_box(@builtin(vertex_index) id: u32) -> Panel { return panel(id); }
 // Only those a frame lists, all in one draw.
 fn listed(kind: u32, i: u32) -> u32 { return u32(b_scene[base(kind) + i / 4u][i % 4u]); }
 @vertex fn vs_box_listed(@builtin(vertex_index) id: u32) -> Panel { return panel(listed(18u, id / 12u) * 12u + id % 12u); }
-fn panel(id: u32) -> Panel {
+fn panel(id: u32) -> Panel { return panel_from(id, eye(), 1.0); }
+// Its three faces towards `e`; `top`: the upper one, or the lower.
+fn panel_from(id: u32, e: vec3f, top_side: f32) -> Panel {
     var v: Panel;
     v.at = GONE;
     let r = base(0u) + id / 12u * 4u;
@@ -257,9 +362,9 @@ fn panel(id: u32) -> Panel {
     // The top and the two sides towards the eye.
     let f = j >> 2u;
     var c: Cube;
-    if f == 0u { c = cube(1u, 1.0, j & 3u); }
-    else if f == 1u { c = cube(0u, select(-1.0, 1.0, eye().x > a0.x), j & 3u); }
-    else { c = cube(2u, select(-1.0, 1.0, eye().z > a0.y), j & 3u); }
+    if f == 0u { c = cube(1u, top_side, j & 3u); }
+    else if f == 1u { c = cube(0u, select(-1.0, 1.0, e.x > a0.x), j & 3u); }
+    else { c = cube(2u, select(-1.0, 1.0, e.z > a0.y), j & 3u); }
     let s = vec3f(a0.z * 2.0, top - lo, a0.w * 2.0);
     let l = (c.at * 0.5 + 0.5) * s;
     v.p = vec3f(a0.x + c.at.x * a0.z, lo + l.y, a0.y + c.at.z * a0.w);
@@ -271,6 +376,7 @@ fn panel(id: u32) -> Panel {
     v.bias = haze(vec3f(0.0), v.p);
     v.gain = haze(vec3f(1.0), v.p) - v.bias;
     v.paint = a3.x;
+    v.warm = b_kept[u32(b_scene[LIGHT + 2u].x) + id / 12u];
     v.at = clip(v.p);
     return v;
 }
@@ -319,8 +425,7 @@ fn panel(id: u32) -> Panel {
     }
     let flicker = 0.8 + 0.2 * sin(t * 7.0 + v.a.w * 40.0) * sin(t * 3.1 + v.a.w * 17.0);
     if v.paint > 0.5 && v.paint < 1.5 {
-        let m = min(v.uv, v.size - v.uv) / v.size;
-        col = mix(hot(), core(), smoothstep(0.0, 0.5, min(m.x, m.y)) * flicker) * (1.15 + 0.45 * flicker);
+        col = furnace(v.uv, v.size, v.a.w, max(fw.x, fw.y), v.n) * (0.92 + 0.16 * flicker);
     } else {
         col = mix(col, edge(), (1.0 - smoothstep(0.6, 1.6, ed)) * select(0.2, 0.42, roof) * room);
     }
@@ -330,7 +435,31 @@ fn panel(id: u32) -> Panel {
 }
 // Full-resolution anti-aliased building shader for Ultra mode with subtle
 // directional skylight sheen and ground contact AO.
-@fragment fn fs_box_fine(v: Panel) -> @location(0) vec4f {
+// A furnace: a steel frame and its bars, and the melt that rises behind
+// them, hotter below. `fw`: units to a pixel.
+fn furnace(uv: vec2f, size: vec2f, seed: f32, fw: f32, n: vec3f) -> vec3f {
+    let t = now();
+    let at = uv + seed * 53.0;
+    let melt = grain(vec2f(at.x * 1.7, at.y * 1.2 - t * 0.35)) * 0.62 + grain(vec2f(at.x * 4.3 + 7.0, at.y * 3.1 - t * 0.8)) * 0.38;
+    let heat = melt * 0.85 + select(0.42 * (1.0 - uv.y / size.y), 0.12, n.y > 0.5);
+    var c = mix(hot() * 0.62, hot() * 1.12, smoothstep(0.18, 0.52, heat));
+    c = mix(c, core() * 1.2, smoothstep(0.50, 0.92, heat));
+    // (Slots and moulds are too small to have any.)
+    if min(size.x, size.y) < 0.6 { return c * 1.2; }
+    let e = min(uv, size - uv);
+    let bars = max(round(size.x / 0.5), 2.0);
+    let gap = size.x / bars;
+    let bar = (0.5 - abs(fract(uv.x / gap) - 0.5)) * gap;
+    let rail = abs(uv.y - size.y * 0.5);
+    let soft = max(fw, 0.004);
+    var iron = 1.0 - smoothstep(0.05, 0.05 + soft, min(bar, select(9.0, rail, size.y > 1.1)));
+    // Too far to tell the bars apart, they only dim it.
+    iron = mix(iron, 0.24, smoothstep(gap * 0.16, gap * 0.4, fw));
+    iron = max(iron, 1.0 - smoothstep(0.11, 0.11 + soft, min(e.x, e.y)));
+    let metal = mix(plate(), steel(), 0.42) * lamp(n) + hot() * 0.16;
+    return mix(c * 1.22, metal, iron);
+}
+fn box_look(v: Panel, ultra: bool) -> vec3f {
     let t = now();
     let fw = max(fwidth(v.uv), vec2f(1e-5));
     let inv_fw = 1.0 / fw;
@@ -374,6 +503,13 @@ fn panel(id: u32) -> Panel {
             if dot(qc, qc) < 0.003025 { col = mix(col, mix(hot(), vec3f(0.6, 0.85, 1.0), step(0.05, r)) * 1.25, detail); }
         }
     }
+    var on = 1.0;
+    if ultra && (v.paint < 0.5 || v.paint > 1.5) {
+        let rim = min(v.uv, v.size - v.uv);
+        col = worn(col, v.uv, select(v.size.y - v.uv.y, 9.0, roof), min(rim.x, rim.y), s, fw_max);
+        on = sun(v.p, v.n);
+        col = shaded(col, v.n, on) + (c * 0.75 + 0.03) * glimmer(v.p, v.n, v.warm);
+    }
     if !roof {
         col *= mix(0.36, 1.0, smoothstep(0.0, 3.8, v.p.y));
         let down = v.size.y - v.uv.y;
@@ -390,8 +526,7 @@ fn panel(id: u32) -> Panel {
     }
     if v.paint > 0.5 && v.paint < 1.5 {
         let flicker = 0.8 + 0.2 * sin(t * 7.0 + v.a.w * 40.0) * sin(t * 3.1 + v.a.w * 17.0);
-        let m = min(v.uv, v.size - v.uv) / v.size;
-        col = mix(hot(), core(), smoothstep(0.0, 0.5, min(m.x, m.y)) * flicker) * (1.18 + 0.45 * flicker);
+        col = furnace(v.uv, v.size, v.a.w, fw_max, v.n) * (0.92 + 0.16 * flicker);
     } else {
         if dot(v.n, vec3f(0.4216, 0.8232, 0.3815)) > 0.0 {
             let view = to_eye * inv_d;
@@ -400,7 +535,7 @@ fn panel(id: u32) -> Panel {
             let s2 = ndh * ndh;
             let s4 = s2 * s2;
             let s8 = s4 * s4;
-            col += mix(steel(), edge(), 0.5) * (s8 * s8) * select(0.08, 0.11, roof);
+            col += mix(steel(), edge(), 0.5) * (s8 * s8) * select(select(0.08, 0.11, roof), 0.30, ultra) * on;
         }
         col = mix(col, edge(), (1.0 - smoothstep(0.5, 1.5, ed)) * select(0.22, 0.46, roof) * room);
     }
@@ -410,8 +545,10 @@ fn panel(id: u32) -> Panel {
         if roof { glow = 0.7 * step(v.a.y - v.p.y, 0.04) * (1.0 - smoothstep(0.6, 2.2, ed)) * room; }
         out = mix(col, blue() * 1.36, v.a.z * glow);
     }
-    return solid(v.bias + v.gain * out, v.at);
+    return v.bias + v.gain * out;
 }
+@fragment fn fs_box_fine(v: Panel) -> @location(0) vec4f { return solid(box_look(v, false), v.at); }
+@fragment fn fs_box_ultra(v: Panel) -> @location(0) vec4f { return vec4f(box_look(v, true), 1.0); }
 
 // ------------------------------------------------------------ gears
 struct Gear {
@@ -488,7 +625,8 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
     out.at = clip(out.p);
     return out;
 }
-@vertex fn vs_ring(@builtin(vertex_index) id: u32) -> Gear {
+@vertex fn vs_ring(@builtin(vertex_index) id: u32) -> Gear { return ring_part(id); }
+fn ring_part(id: u32) -> Gear {
     let j = id % 36u;
     var tooth = TOOTH;
     return gear(base(1u) + id / 1008u * 4u, f32(id % 1008u / 36u), tooth[j], select(0.0, 1.0, j >= 12u));
@@ -557,7 +695,8 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
     col = mix(col, col * 0.55, dim * 0.8);
     return solid(haze(col, v.p), v.at);
 }
-@vertex fn vs_drum_fine(@builtin(vertex_index) id: u32) -> Gear {
+@vertex fn vs_drum_fine(@builtin(vertex_index) id: u32) -> Gear { return drum_part(id); }
+fn drum_part(id: u32) -> Gear {
     let r0 = base(2u) + id / 144u * 4u;
     let q = (id % 144u) >> 2u;
     let ci = id & 3u;
@@ -569,7 +708,7 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
     let c = corner(ci) * 0.5 + 0.5;
     return gear(r0, f32(q - 12u) * 0.5, vec3f(c.x * 0.5, 1.0, c.y), 1.0);
 }
-@fragment fn fs_drum_fine(v: Gear) -> @location(0) vec4f {
+fn drum_look(v: Gear, ultra: bool) -> vec3f {
     let r = length(v.l);
     let f = max(fwidth(r), 1e-5);
     let top = v.part < 0.5;
@@ -577,8 +716,9 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
     var c: vec3f;
     if s < 0.35 { c = steel(); } else if s < 0.6 { c = mix(steel(), white(), 0.5); } else if s < 0.85 { c = white() * 0.85; } else { c = blue(); }
     var col = c * 0.96;
+    var n = vec3f(0.0, 1.0, 0.0);
     if !top {
-        var n = normalize(vec3f(v.l.x, 0.0, v.l.y));
+        n = normalize(vec3f(v.l.x, 0.0, v.l.y));
         if dot(n, eye() - v.p) < 0.0 { n = -n; }
         let light_dir = normalize(vec3f(0.75, 0.35, 0.5));
         let view = normalize(eye() - v.p);
@@ -591,8 +731,15 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
         col = mix(col, col * 0.55, smoothstep(0.86, 0.86 + f * 2.0, r) * 0.8);
         col += edge() * 0.14 * line(abs(r - 0.84) - 0.025, f * 1.5);
     }
-    return solid(haze(col, v.p), v.at);
+    if ultra {
+        let round = vec2f(atan2(v.l.y, v.l.x) * 1.2, v.p.y);
+        col = worn(col, select(round, v.l * 1.5, top), fract(-v.p.y * 0.3) * 3.0, 9.0, s, max(fwidth(v.p.y), f));
+        col = shaded(col, n, sun(v.p, n)) + c * 0.6 * glimmer(v.p, n, vec4f(0.0));
+    }
+    return haze(col, v.p);
 }
+@fragment fn fs_drum_fine(v: Gear) -> @location(0) vec4f { return solid(drum_look(v, false), v.at); }
+@fragment fn fs_drum_ultra(v: Gear) -> @location(0) vec4f { return vec4f(drum_look(v, true), 1.0); }
 struct Card {
     @builtin(position) at: vec4f,
     @location(0) l: vec2f,
@@ -601,6 +748,8 @@ struct Card {
     @location(3) @interpolate(flat) lit: f32,
     @location(4) gain: vec3f,
     @location(5) bias: vec3f,
+    @location(6) p: vec3f,
+    @location(7) @interpolate(flat) axle: vec3f,
 }
 @vertex fn vs_card_fine(@builtin(vertex_index) id: u32) -> Card {
     let g = gear(base(3u) + (id >> 2u) * 4u, 0.0, vec3f(corner(id & 3u), 1.0), 2.0);
@@ -608,6 +757,8 @@ struct Card {
     out.at = g.at;
     out.l = g.l;
     out.py = g.p.y;
+    out.p = g.p;
+    out.axle = g.axle;
     // Precompute tooth depth 2.0 / teeth into g.z so fs_card_fine avoids fdiv.
     out.g = vec4f(g.g.x, g.g.y, 2.0 / max(g.g.w, 1.0), g.g.w);
     out.lit = lamp(g.axle) * 0.25 + 0.72;
@@ -615,7 +766,7 @@ struct Card {
     out.gain = haze(vec3f(1.0), g.p) - out.bias;
     return out;
 }
-@fragment fn fs_card_fine(v: Card) -> @location(0) vec4f {
+fn card_look(v: Card, ultra: bool) -> vec4f {
     let r2 = dot(v.l, v.l);
     let r = sqrt(r2);
     let f = max(fwidth(r), 1e-5);
@@ -655,10 +806,28 @@ struct Card {
     let dim = max(1.0 - smoothstep(f, f * 2.5, abs(r - 0.8)), step(r, 0.24) * step(0.2, 1.0 - v.g.y));
     col = mix(col, col * 0.55, dim * 0.8);
     col += edge() * 0.12 * saturate(0.5 - (abs(r - 0.82) - 0.015) * (inv_f * (2.0 / 3.0)));
+    if ultra {
+        let n = v.axle;
+        let on = sun(v.p, n);
+        let to_eye = normalize(eye() - v.p);
+        // Turned on a lathe: it shines along its spokes.
+        let along = normalize(cross(n, select(vec3f(v.l.x, v.l.y, 0.0), vec3f(0.0, v.l.y, v.l.x), abs(n.x) > 0.5) + 1e-4));
+        let h = normalize(to_eye + SUN);
+        let across = dot(along, h);
+        let ridge = 0.84 + 0.32 * grain(vec2f(r * 46.0, s * 40.0));
+        col = shaded(col * mix(1.0, ridge, 1.0 - smoothstep(0.01, 0.05, f)), n, on);
+        col += mix(c, edge(), 0.5) * pow(saturate(1.0 - across * across), 24.0) * (0.10 + 0.34 * on) * select(0.0, 1.0, abs(n.y) < 0.5);
+        // The bevel of its rim catches the light on one side.
+        let bevel = saturate(1.0 - abs(r - (1.0 - 0.62 * m)) / 0.035);
+        col += edge() * bevel * 0.22 * saturate(0.4 + (v.l.y + v.l.x * 0.5) / max(r, 0.01)) * (0.4 + 0.6 * on);
+        col += c * 0.7 * glimmer(v.p, n, vec4f(0.0));
+    }
     if art() { return solid(v.bias + v.gain * col, v.at); }
     return vec4f(v.bias + v.gain * col, cover);
 }
-@fragment fn fs_ring_fine(v: Gear) -> @location(0) vec4f {
+@fragment fn fs_card_fine(v: Card) -> @location(0) vec4f { return card_look(v, false); }
+@fragment fn fs_card_ultra(v: Card) -> @location(0) vec4f { return card_look(v, true); }
+fn ring_look(v: Gear, ultra: bool) -> vec3f {
     let r = length(v.l);
     let f = max(fwidth(r), 1e-5);
     let slope = cross(dpdx(v.p), dpdy(v.p));
@@ -689,8 +858,19 @@ struct Card {
         col = mix(col, plate(), line(bolt - 0.011, f));
         col += white() * 0.65 * line(bolt - 0.006, f);
     }
-    return solid(haze(col, v.p), v.at);
+    if ultra {
+        // Its lamps shine whatever falls on it.
+        let own = smoothstep(0.9, 1.5, max(col.g, col.b));
+        let on = sun(v.p, n);
+        let brushed = 0.86 + 0.28 * grain(vec2f(r * 90.0, atan2(v.l.y, v.l.x) * 3.0));
+        col = mix(col * mix(1.0, brushed, 1.0 - smoothstep(0.004, 0.02, f)) * mix(0.62, 1.18, on), col, own);
+        let s = pow(saturate(dot(n, half_v)), 60.0);
+        col += edge() * s * 0.5 * on;
+    }
+    return haze(col, v.p);
 }
+@fragment fn fs_ring_fine(v: Gear) -> @location(0) vec4f { return solid(ring_look(v, false), v.at); }
+@fragment fn fs_ring_ultra(v: Gear) -> @location(0) vec4f { return vec4f(ring_look(v, true), 1.0); }
 @fragment fn fs_ring(v: Gear) -> @location(0) vec4f {
     let r = length(v.l);
     let f = max(fwidth(r), 1e-5);
@@ -767,6 +947,7 @@ struct BeltFlat {
     @location(1) @interpolate(flat) a: vec4f,
     @location(2) gain: vec3f,
     @location(3) bias: vec3f,
+    @location(4) p: vec3f,
 }
 // Distant flat belts for Ultra: interpolates haze per vertex to avoid
 // per-fragment haze over the full-screen overhead pullback.
@@ -776,11 +957,12 @@ struct BeltFlat {
     v.at = b.at;
     v.q = b.q;
     v.a = b.a;
+    v.p = b.p;
     v.bias = haze(vec3f(0.0), b.p);
     v.gain = haze(vec3f(1.0), b.p) - v.bias;
     return v;
 }
-@fragment fn fs_belt_flat_fine(v: BeltFlat) -> @location(0) vec4f {
+fn belt_flat_look(v: BeltFlat, ultra: bool) -> vec3f {
     let t = now();
     let f = max(fwidth(v.q.y), 1e-5);
     let half = v.a.x;
@@ -812,9 +994,12 @@ struct BeltFlat {
         let k = step(fmod(floor((v.q.y - min(t, 24.4) * speed) / f), max(4.0, round(0.86 / f))), max(1.0, round(0.28 / f)));
         c = mix(mix(plate(), mix(steel(), white(), k), 0.85), c, smoothstep(26.0, 26.5, t));
     }
-    return solid(v.bias + v.gain * c, v.at);
+    if ultra { c = shaded(c, vec3f(0.0, 1.0, 0.0), sun(v.p, vec3f(0.0, 1.0, 0.0))); }
+    return v.bias + v.gain * c;
 }
-@fragment fn fs_belt(v: Belt) -> @location(0) vec4f {
+@fragment fn fs_belt_flat_fine(v: BeltFlat) -> @location(0) vec4f { return solid(belt_flat_look(v, false), v.at); }
+@fragment fn fs_belt_flat_ultra(v: BeltFlat) -> @location(0) vec4f { return vec4f(belt_flat_look(v, true), 1.0); }
+fn belt_look(v: Belt, ultra: bool) -> vec3f {
     let t = now();
     let f = max(fwidth(v.q.y), 1e-5);
     let half = v.a.x;
@@ -841,8 +1026,15 @@ struct BeltFlat {
         let k = step(fmod(floor((v.q.y - min(t, 24.4) * speed) / f), max(4.0, round(0.86 / f))), max(1.0, round(0.28 / f)));
         c = mix(mix(plate(), mix(steel(), white(), k), 0.85), c, smoothstep(26.0, 26.5, t));
     }
-    return solid(haze(c, v.p), v.at);
+    if ultra {
+        let near_by = 1.0 - smoothstep(0.01, 0.05, f);
+        if near_by > 0.0 { c *= mix(1.0, 0.70 + 0.6 * grain(vec2f(v.q.x * 24.0, (v.q.y - t * speed * step(abs(v.q.x), half - 0.055)) * 24.0)), near_by); }
+        c = shaded(c, v.n, sun(v.p, v.n)) + (c * 0.7 + 0.02) * glimmer(v.p, v.n, vec4f(0.0));
+    }
+    return haze(c, v.p);
 }
+@fragment fn fs_belt(v: Belt) -> @location(0) vec4f { return solid(belt_look(v, false), v.at); }
+@fragment fn fs_belt_ultra(v: Belt) -> @location(0) vec4f { return vec4f(belt_look(v, true), 1.0); }
 // Flat plan belts have no 3D lighting, no lanes, and fixed 93% ground haze.
 @fragment fn fs_plan_belt(v: Belt) -> @location(0) vec4f {
     let f = max(fwidth(v.q.y), 1e-5);
@@ -852,7 +1044,8 @@ struct BeltFlat {
 }
 
 struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1) @interpolate(flat) c: vec3f }
-@vertex fn vs_ware(@builtin(vertex_index) id: u32) -> Thing {
+@vertex fn vs_ware(@builtin(vertex_index) id: u32) -> Thing { return ware_(id, false); }
+fn ware_(id: u32, casts: bool) -> Thing {
     var v: Thing;
     v.at = GONE;
     // Its belt, how far along it, its side and what it is.
@@ -872,8 +1065,9 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
     var h = vec3f(0.09, 0.08, 0.18);
     if it.w < 0.5 { h = vec3f(0.15, 0.05, 0.19); } else if it.w < 1.5 { h = vec3f(0.1); } else if it.w < 2.5 { h = vec3f(0.14, 0.04, 0.14); }
     h *= size;
-    let e = eye().xz - at;
-    let c = near_face((id % 12u) >> 2u, vec3f(dot(e, n), (eye().y - l1.x - h.y) / h.y, dot(e, d)), id & 3u);
+    let from_ = select(eye(), vec3f(at.x, l1.x, at.y) - SUN * 1e4, casts);
+    let e = from_.xz - at;
+    let c = near_face((id % 12u) >> 2u, vec3f(dot(e, n), (from_.y - l1.x - h.y) / h.y, dot(e, d)), id & 3u);
     let l = c.at * h;
     let q = at + d * l.z + n * l.x;
     v.p = vec3f(q.x, l1.x + h.y + l.y, q.y);
@@ -882,8 +1076,19 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
     return v;
 }
 @fragment fn fs_thing(v: Thing) -> @location(0) vec4f { return solid(haze(v.c, v.p), v.at); }
+@fragment fn fs_thing_ultra(v: Thing) -> @location(0) vec4f {
+    let slope = cross(dpdx(v.p), dpdy(v.p));
+    let to_eye = normalize(eye() - v.p);
+    var n = slope * inverseSqrt(max(dot(slope, slope), 1e-20));
+    if dot(n, to_eye) < 0.0 { n = -n; }
+    let on = sun(v.p, n);
+    var c = shaded(v.c, n, on) + v.c * 0.7 * glimmer(v.p, n, vec4f(0.0));
+    c += edge() * 0.35 * on * pow(saturate(dot(n, normalize(to_eye + SUN))), 24.0);
+    return vec4f(haze(c, v.p), 1.0);
+}
 
-@vertex fn vs_arm(@builtin(vertex_index) id: u32) -> Thing {
+@vertex fn vs_arm(@builtin(vertex_index) id: u32) -> Thing { return arm(id, false); }
+fn arm(id: u32, casts: bool) -> Thing {
     var v: Thing;
     v.at = GONE;
     let r = base(6u) + id / 60u * 2u;
@@ -918,7 +1123,7 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
             paint = ware(r1.w);
         }
     }
-    let e = eye() - vec3f(r0.x, 0.2, r0.y);
+    let e = select(eye() - vec3f(r0.x, 0.2, r0.y), SUN * -1e4, casts);
     let c = near_face((j % 12u) >> 2u, (vec3f(dot(e.xz, d), e.y, dot(e.xz, vec2f(-d.y, d.x))) / k - q) / h, j & 3u);
     let l = (q + c.at * h) * k;
     v.p = vec3f(r0.x + d.x * l.x - d.y * l.z, 0.2 + l.y, r0.y + d.y * l.x + d.x * l.z);
@@ -988,7 +1193,9 @@ struct Walker {
     // Part, seed, whether it is the giant.
     @location(3) @interpolate(flat) a: vec3f,
 }
-fn walker(a: Agent, j: u32) -> Walker {
+fn walker(a: Agent, j: u32) -> Walker { return walker_from(a, j, false); }
+// `casts`: the faces away from the key light, for its shadow.
+fn walker_from(a: Agent, j: u32, casts: bool) -> Walker {
     var v: Walker;
     v.at = GONE;
     let part = j / 12u;
@@ -1020,7 +1227,7 @@ fn walker(a: Agent, j: u32) -> Walker {
         if flies { c = vec3f(s * 0.62, 0.86, 0.0); h = vec3f(0.3, 0.03, 0.3); } else { c = vec3f(s * 0.2, 0.14, -s * step_); h = vec3f(0.11, 0.14, 0.13); }
     } else { c = select(vec3f(0.0, 0.68, 0.72), vec3f(0.0, 0.02, 0.0), flies); h = vec3f(0.3); }
     if part < 2u || carries { c.y += abs(step_) * 0.25; }
-    let e = eye() - p;
+    let e = select(eye() - p, SUN * -1e4, casts);
     let f = near_face((j % 12u) >> 2u, (vec3f(dot(e.xz, vec2f(d.y, -d.x)), e.y, dot(e.xz, d)) / size - c) / h, j & 3u);
     let l = (c + f.at * h) * size;
     v.p = vec3f(p.x + d.y * l.x + d.x * l.z, p.y + l.y, p.z - d.x * l.x + d.y * l.z);
@@ -1032,20 +1239,39 @@ fn walker(a: Agent, j: u32) -> Walker {
 }
 @vertex fn vs_local(@builtin(vertex_index) id: u32) -> Walker { return walker(local_(id / 60u), id % 60u); }
 @vertex fn vs_traveller(@builtin(vertex_index) id: u32) -> Walker { return walker(near_one(id / 60u), id % 60u); }
-@fragment fn fs_agent(v: Walker) -> @location(0) vec4f {
+fn agent_look(v: Walker, ultra: bool) -> vec3f {
     let part = v.a.x;
     var shine = select(0.78, 0.94, v.n.z > 0.5);
     if v.n.y > 0.5 { shine = 1.0; } else if abs(v.n.x) > 0.5 { shine = 0.72; }
     var c = YEL;
+    var eye_ = false;
     if part > 0.5 && part < 1.5 {
         c = INK * 1.6;
         var e = vec2f(abs(v.l.x) - 0.45, v.l.y * 0.8);
         if v.n.y > 0.5 { e.y = (v.l.z - 0.35) * 0.8; }
-        if (v.n.y > 0.5 || v.n.z > 0.5) && max(abs(e.x), abs(e.y)) < 0.24 { c = vec3f(1.0); shine = 1.0; }
+        if (v.n.y > 0.5 || v.n.z > 0.5) && max(abs(e.x), abs(e.y)) < 0.24 { c = vec3f(1.0); shine = 1.0; eye_ = true; }
     } else if part > 3.5 { c = ware(floor(fract(v.a.y * 13.0) * 3.0)); }
     else if part > 1.5 { c = YEL * 0.55; }
-    return solid(mix(c * shine, haze(c * shine, v.p), mix(0.38, 0.05, v.a.z) + 0.62 * haziness(v.p)), v.at);
+    if ultra {
+        // Enamel: rounded at the edges, darker towards the feet, and a visor
+        // that mirrors the sky.
+        let to_eye = normalize(eye() - v.p);
+        let l = abs(v.l);
+        let bend = smoothstep(0.86, 1.0, max(max(min(l.x, l.y), min(l.y, l.z)), min(l.z, l.x)));
+        if !eye_ {
+            let on = sun(v.p, v.n);
+            let visor = part > 0.5 && part < 1.5;
+            if visor { c += vec3f(0.10, 0.17, 0.27) * pow(saturate(v.l.y * 0.5 + 0.5), 2.0) * step(v.n.y, 0.5); }
+            c *= mix(select(1.0, 0.62, dot(v.n, SUN) > 0.0), 1.22, on) * mix(0.72, 1.0, saturate(v.l.y * 0.5 + 0.8));
+            c = c + c * 0.55 * glimmer(v.p, v.n, vec4f(0.0));
+            c += mix(c, edge(), 0.4) * bend * 0.45;
+            c += edge() * pow(saturate(dot(v.n, normalize(to_eye + SUN))), 30.0) * 0.5 * on;
+        }
+    }
+    return mix(c * shine, haze(c * shine, v.p), mix(0.38, 0.05, v.a.z) + 0.62 * haziness(v.p));
 }
+@fragment fn fs_agent(v: Walker) -> @location(0) vec4f { return solid(agent_look(v, false), v.at); }
+@fragment fn fs_agent_ultra(v: Walker) -> @location(0) vec4f { return vec4f(agent_look(v, true), 1.0); }
 struct Shade { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) a: f32 }
 @vertex fn vs_shadow(@builtin(vertex_index) id: u32) -> Shade {
     var v: Shade;
@@ -1311,6 +1537,8 @@ struct Bay {
     // flash as it's finished and how much of it all shows.
     @location(4) @interpolate(flat) paint: vec3f,
     @location(5) @interpolate(flat) mood: vec4f,
+    // The furnace nearest to it, and its radius.
+    @location(6) @interpolate(flat) warm: vec4f,
 }
 // Shutters fold in ranks from the outside in. The blue and white surfaces
 // become the first horizontal stroke, then retract.
@@ -1340,6 +1568,7 @@ fn shutter(at: vec4f, p: vec2f) -> vec4f {
     let half = mix(pad.zw, plot.zz, weld);
     v.l = corner(id & 3u) * half;
     v.world = c + v.l;
+    v.warm = b_kept[u32(b_scene[LIGHT + 2u].y) + (id >> 2u)];
     let y = (0.012 + smoothstep(51.25 + data.y * 0.9, 53.65, t) * (0.34 + data.w)) * (1.0 - smoothstep(53.66, 54.98, t));
     v.a = vec4f(data.xyz, ready);
     v.b = vec3f(half, t - plot.w);
@@ -1454,7 +1683,8 @@ fn print_bay_core(v: Bay, density: vec2f, p: vec2f, r: f32) -> vec3f {
     if v.a.w < 1.0 && abs(front - v.a.w) * size.y < 2.0 { c = white(); }
     return c;
 }
-fn print_bay(v: Bay, density: vec2f) -> vec3f {
+fn print_bay(v: Bay, density: vec2f) -> vec3f { return print_lit(v, density, false); }
+fn print_lit(v: Bay, density: vec2f, ultra: bool) -> vec3f {
     let p = v.l / v.b.xy;
     if p.y * 0.5 + 0.5 > v.a.w { return ground(); }
     let r = max(abs(p.x), abs(p.y));
@@ -1464,6 +1694,10 @@ fn print_bay(v: Bay, density: vec2f) -> vec3f {
     // One last ripple. The outside falls silent first, leaving only the
     // launch cell powered.
     if t > 22.0 { c = waves(c, far, r); }
+    if ultra && t < 52.6 && deep() > 0.0 {
+        let k = smoothstep(0.0, 0.3, deep()) * (1.0 - smoothstep(51.25, 52.6, t));
+        c = mix(c, floor_lit(c, vec3f(v.world.x, 0.02, v.world.y), max(density.x, density.y), v.warm), k);
+    }
     var fog = 0.0;
     if t > 28.0 && t < 51.25 { fog = haziness(vec3f(v.world.x, 0.0, v.world.y)) * smoothstep(28.0, 30.0, t) * (1.0 - smoothstep(50.0, 51.25, t)); }
     return mix(mix(ground(), c, v.mood.w), mix(ground(), sky(), 0.42), fog);
@@ -1485,6 +1719,9 @@ fn print_bay(v: Bay, density: vec2f) -> vec3f {
 }
 @fragment fn fs_bay(v: Bay) -> @location(0) vec4f {
     return solid(print_bay(v, max(fwidth(v.l), vec2f(1e-5))), v.at);
+}
+@fragment fn fs_bay_ultra(v: Bay) -> @location(0) vec4f {
+    return vec4f(print_lit(v, max(fwidth(v.l), vec2f(1e-5)), true), 1.0);
 }
 
 // All distances in the mark are in olo-mark.svg's units. The point is
@@ -1569,9 +1806,9 @@ fn word(p: vec2f) -> f32 {
     return max(contour2(q, t), -contour3(q, t)) / 16.0;
 }
 // The roofs of the factory become the mark (during 51.25..54.95).
-@fragment fn fs_seal(v: Bay) -> @location(0) vec4f {
+fn seal_look(v: Bay, ultra: bool) -> vec3f {
     let t = now();
-    let under = print_bay(v, max(fwidth(v.l), vec2f(1e-5)));
+    let under = print_lit(v, max(fwidth(v.l), vec2f(1e-5)), ultra);
     let f = max(0.001, length(fwidth(v.world)) * 0.7071);
     let p = v.world;
     let far = length(p);
@@ -1583,7 +1820,7 @@ fn word(p: vec2f) -> f32 {
     var c = ground() + (under - ground()) * mix(1.0, 2.7, smoothstep(51.25, 52.26, t));
     c = mix(c, INK, smoothstep(52.28, 54.64, t - 0.45 * v.a.z + 0.003 * far));
     let z = mix(p - v.l, p, smoothstep(53.36, 54.93, t));
-    if power <= 0.001 || abs(z.y) > 56.0 || abs(z.x) > 135.0 { return solid(c, v.at); }
+    if power <= 0.001 || abs(z.y) > 56.0 || abs(z.x) > 135.0 { return c; }
     var d = 10.0;
     var paint = PAPER;
     if p.x < -12.0 {
@@ -1602,8 +1839,10 @@ fn word(p: vec2f) -> f32 {
     let value = line(d, f);
     c = mix(c, mix(under * 1.6 + paint * (0.26 + 0.46 * v.a.z), paint, weld), power * value);
     c += paint * value * (1.0 - weld) * 0.22 * exp(-abs(t - 53.7 - p.x * 0.006 - seed * 0.38) * 7.0);
-    return solid(c, v.at);
+    return c;
 }
+@fragment fn fs_seal(v: Bay) -> @location(0) vec4f { return solid(seal_look(v, false), v.at); }
+@fragment fn fs_seal_ultra(v: Bay) -> @location(0) vec4f { return vec4f(seal_look(v, true), 1.0); }
 // The mark from 54.95 onward: outer bays only carry the blue wave, and
 // each part of the logo runs only on the bays that can touch it.
 @fragment fn fs_mark_outer(v: Bay) -> @location(0) vec4f {
@@ -1716,4 +1955,41 @@ fn crowd_vertex(agent_i: u32, ci: u32, quad_scale: vec2f) -> Gold {
     let a = v.a.z * mix(1.0, cover, v.a.x);
     if !art() { return vec4f(c, a); }
     return vec4f(nearest(c + (bayer(v.at) - 0.5) * 0.05), step(0.5, a));
+}
+
+// ------------------------------------------------------------ shadows cast
+// Solids cast the ones of their far sides, so the near ones never lie in
+// their own.
+fn thrown(at: vec4f, p: vec3f, map: u32) -> vec4f {
+    if at.z == GONE.z && at.x == GONE.x { return GONE; }
+    let q = in_map(p, map);
+    return vec4f(q.xy, max(q.z, 0.0), 1.0);
+}
+fn cast_box(id: u32, map: u32) -> vec4f { let v = panel_from(id, vec3f(-1e6), -1.0); return thrown(v.at, v.p, map); }
+@vertex fn vs_cast_box(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { return cast_box(id, 0u); }
+@vertex fn vs_cast_far_box(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { return cast_box(id, 1u); }
+fn cast_drum(id: u32, map: u32) -> vec4f { let v = drum_part(id); return thrown(v.at, v.p, map); }
+@vertex fn vs_cast_drum(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { return cast_drum(id, 0u); }
+@vertex fn vs_cast_far_drum(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { return cast_drum(id, 1u); }
+fn cast_ring(id: u32, map: u32) -> vec4f { let v = ring_part(id); return thrown(v.at, v.p, map); }
+@vertex fn vs_cast_ring(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { return cast_ring(id, 0u); }
+@vertex fn vs_cast_far_ring(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { return cast_ring(id, 1u); }
+@vertex fn vs_cast_agent(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let v = walker_from(near_one(id / 60u), id % 60u, true); return thrown(v.at, v.p, 0u); }
+@vertex fn vs_cast_local(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let v = walker_from(local_(id / 60u), id % 60u, true); return thrown(v.at, v.p, 0u); }
+@vertex fn vs_cast_ware(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let v = ware_(id, true); return thrown(v.at, v.p, 0u); }
+@vertex fn vs_cast_arm(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let v = arm(id, true); return thrown(v.at, v.p, 0u); }
+@vertex fn vs_cast_belt(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let v = belt(base(4u) + id / 12u * 3u, id % 12u, 0.0); return thrown(v.at, v.p, 0u); }
+struct Hole { @builtin(position) at: vec4f, @location(0) l: vec2f, @location(1) @interpolate(flat) g: vec4f }
+fn cast_card(id: u32, map: u32) -> Hole {
+    let g = gear(base(3u) + (id >> 2u) * 4u, 0.0, vec3f(corner(id & 3u), 1.0), 2.0);
+    return Hole(thrown(g.at, g.p, map), g.l, g.g);
+}
+@vertex fn vs_cast_card(@builtin(vertex_index) id: u32) -> Hole { return cast_card(id, 0u); }
+@vertex fn vs_cast_far_card(@builtin(vertex_index) id: u32) -> Hole { return cast_card(id, 1u); }
+@fragment fn fs_cast_card(v: Hole) {
+    let r = length(v.l);
+    let a = atan2(v.l.y, v.l.x) / TAU;
+    let teeth = 1.0 - 1.24 / v.g.w + 2.24 / v.g.w * step(abs(fract(a * v.g.w) - 0.5), 0.27);
+    let b = abs(fract(a * 5.0) - 0.5) * 0.2 * TAU * r;
+    if r > teeth || r < v.g.y || (v.g.y < 0.5 && length(vec2f(b, r - 0.52)) < 0.15) { discard; }
 }

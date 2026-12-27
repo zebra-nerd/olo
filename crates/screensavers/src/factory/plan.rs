@@ -139,6 +139,8 @@ pub struct World {
     pub arms: Layer,
     pub locals: Layer,
     pub bays: Layer,
+    /// The first rows of the furnace nearest to each box and to each bay.
+    pub warm: [u32; 2],
     /// First row and how many.
     pub wheels: (u32, u32),
     pub crowd: (u32, u32),
@@ -677,6 +679,20 @@ impl Keep {
     }
 }
 
+/// The light that falls the most on something `half` as wide as this, and its
+/// radius; none if they are all far.
+fn warmest(lights: &[[f64; 6]], [x, y, z]: [f64; 3], half: f64) -> [f32; 4] {
+    let mut best = (0.02, [0.0; 4]);
+    for l in lights {
+        let d = ((l[0] - x).hypot(l[2] - z) - half).max(0.0).hypot((l[1] - y) * 0.5);
+        let k = l[3] * l[3] / (l[3] * l[3] + d * d);
+        if d < 7.0 * l[3] + 1.0 && k > best.0 {
+            best = (k, [l[0] as f32, l[1] as f32, l[2] as f32, l[3] as f32]);
+        }
+    }
+    best.1
+}
+
 /// A row of numbers as four-float rows (the last filled up with zeros).
 fn rows(row: &[f64]) -> impl Iterator<Item = [f32; 4]> + '_ {
     row.chunks(4).map(|c| std::array::from_fn(|i| c.get(i).map_or(0.0, |v| *v as f32)))
@@ -1104,10 +1120,22 @@ impl World {
         w.boxes.retain(|b| b[6] >= 0.0 || b[5] > 0.4);
         let (wheels, middling): (Vec<_>, Vec<_>) = w.big.iter().copied().partition(|g| g[10] > 0.7);
         let cards = [w.small, middling].concat();
+        let by_box = |b: &[f64; 16]| [b[0], b[1], b[2].max(b[3]), b[5].max(b[6]) + b[13]];
+        let (boxes, order) = keep.layer(&w.boxes, by_box, |b| 2.0 * b[2].min(b[3]) * if b[6] > 10.0 { 2.0 } else { 1.0 });
+        // (A glowing box lights the others, not itself.)
+        let of_boxes: Vec<_> = order.iter().map(|i| &w.boxes[*i as usize]).map(|b| warmest(&w.lights, [b[0], (b[4] + b[5]) / 2.0, b[1]], b[2].max(b[3]))).collect();
+        let (lids, order) = keep.layer(&bays, |b| [b[0], b[1], b[2], 1.4], |_| 1.0);
+        let of_bays: Vec<_> = order.iter().map(|i| &bays[*i as usize]).map(|b| warmest(&w.lights, [b[0], 0.0, b[1]], b[2])).collect();
+        let warm = [of_boxes, of_bays].map(|rows| {
+            let first = keep.rows.len() as u32;
+            keep.rows.extend(rows);
+            first
+        });
         World {
+            warm,
             belts,
             cargo,
-            boxes: keep.layer(&w.boxes, |b| [b[0], b[1], b[2].max(b[3]), b[5].max(b[6]) + b[13]], |b| 2.0 * b[2].min(b[3]) * if b[6] > 10.0 { 2.0 } else { 1.0 }).0,
+            boxes,
             drums: keep.layer(&w.drums, gear, gear_size).0,
             cards: keep.layer(&cards, gear, gear_size).0,
             arms: keep.layer(&arms, |a| [a[0], a[1], a[2] + 0.5, 2.0], |_| 1.0).0,
@@ -1124,7 +1152,7 @@ impl World {
                     |_| 1.0,
                 )
                 .0,
-            bays: keep.layer(&bays, |b| [b[0], b[1], b[2], 1.4], |_| 1.0).0,
+            bays: lids,
             wheels: keep.all(&wheels),
             crowd: keep.all(&crowd),
             lights: keep.all(&w.lights),

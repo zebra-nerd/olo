@@ -13,7 +13,7 @@ mod opening;
 mod plan;
 mod route;
 
-use crate::{Color32, Frame, Info, Module, Opt, Options, Rect, Rng, ShadeBlend, ShadeDraw, Shading, get_text, get_usize, pos2, vec2};
+use crate::{Color32, Frame, Info, Module, Opt, Options, Rect, Rng, ShadeBlend, ShadeDraw, ShadeSoon, Shading, Shadows, get_text, get_usize, pos2, vec2};
 use colours::{Rgb, hex};
 use cull::CullParams;
 use plan::{ACROSS, Layer, TILE, Tile, WORLD, World};
@@ -51,10 +51,15 @@ const TICKS: usize = 60 * 60;
 const TILT: f64 = 26.0;
 /// The most rectangles worth drawing one by one.
 const FEW: usize = 64;
+/// How many seconds a new Factory asks for its shaders to be made ready: a
+/// few frames' worth, as the window's own format may not be known at first.
+const ASKING: f64 = 3.0;
 /// The most agents walking the avenues.
 const ARMY: usize = 9000;
 /// The first rows of the shader's data, before the instances.
-const HEADER: usize = 34 + colours::SWATCHES;
+const HEADER: usize = LIGHT + 3;
+/// Where the shadow maps look, then the kept rows of the furnaces' light.
+const LIGHT: usize = 34 + colours::SWATCHES;
 /// Where the instances of each kind start is written from this row on.
 const BASES: usize = 26;
 /// Half the frames of a 60 Hz display.
@@ -100,12 +105,17 @@ struct Factory {
     last: Option<Journey>,
     data: Vec<[f32; 4]>,
     draws: Vec<ShadeDraw>,
+    /// What casts Ultra's shadows: near the lens, and all over the city.
+    casts: [Vec<ShadeDraw>; 2],
+    soon: Vec<ShadeSoon>,
     ink: Vec<opening::Ink>,
     near_ids: Vec<u32>,
     glow_ids: Vec<u32>,
     listed: Vec<u32>,
     /// The ink is all there is, and little enough to be the window's own.
     sparse: bool,
+    /// Seconds since it was made, whatever the loop is at.
+    age: f64,
 }
 
 /// A tile in view, and the pixels a unit takes at its nearest point.
@@ -218,6 +228,145 @@ fn blackout(t: f64, event: Event) -> f64 {
     (0.5 * smooth(t, 45.5, 45.75) * (1.0 - smooth(t, 45.85, 46.1))).max(smooth(t, 46.25, 46.65))
 }
 
+/// The key light of Ultra, and the axes of what it sees. (`SUN` in the shader.)
+const SUN: [f64; 3] = [0.3403, 0.9007, 0.2702];
+const SUN_X: [f64; 3] = [0.6218, 0.0, -0.7831];
+const SUN_Y: [f64; 3] = [-0.7054, 0.4345, -0.5601];
+/// Pixels to a shadow map's side, and half the units each covers.
+const SHADOW: u32 = 2048;
+const COVERS: [f64; 2] = [24.0, 105.0];
+
+/// Where each map looks: its middle on the light's axes, what it covers, and
+/// how far along the light. It moves by whole pixels, so shadows don't crawl.
+fn shadow_maps(c: &Camera) -> [[f64; 4]; 2] {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let ground = if c.back[1] > 0.02 { (c.eye[1] - 1.0).max(0.0) / c.back[1] } else { 1e4 };
+    COVERS.map(|half| {
+        let d = ground.min(half * 0.82).max(if half > 50.0 { ground.min(c.far) } else { 0.0 });
+        let at: [f64; 3] = std::array::from_fn(|i| c.eye[i] - c.back[i] * d);
+        let step = 2.0 * half / SHADOW as f64;
+        let whole = |v: f64| (v / step).round() * step;
+        [whole(dot(at, SUN_X)), whole(dot(at, SUN_Y)), half, dot(at, SUN).round()]
+    })
+}
+
+/// The tiles with something that a shadow map covers.
+fn tiles_lit(map: [f64; 4], tiles: &[Tile]) -> Vec<Seen> {
+    let mut lit = Vec::new();
+    for (tile, holds) in tiles.iter().enumerate() {
+        let x = TILE * (tile % ACROSS) as f64 - WORLD;
+        let z = TILE * (tile / ACROSS) as f64 - WORLD;
+        let m = holds.over.max(0.0) + 0.5;
+        let mut out = [0; 4];
+        for i in 0..8 {
+            let p = [if i & 1 == 0 { x - m } else { x + TILE + m }, if i & 2 == 0 { 0.0 } else { holds.high + 0.5 }, if i & 4 == 0 { z - m } else { z + TILE + m }];
+            let [u, v] = [SUN_X, SUN_Y].map(|a| a[0] * p[0] + a[1] * p[1] + a[2] * p[2]);
+            for (n, is) in out.iter_mut().zip([u < map[0] - map[2], u > map[0] + map[2], v < map[1] - map[2], v > map[1] + map[2]]) {
+                *n += u32::from(is);
+            }
+        }
+        if !out.contains(&8) {
+            // What is smaller than two of the map's pixels casts nothing.
+            lit.push(Seen { tile, scale: SHADOW as f64 / (2.0 * map[2]) });
+        }
+    }
+    lit
+}
+
+/// Only Ultra's shader has shadow maps to read, and so only it needs them.
+fn shader(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Ultra => concat!(include_str!("factory.wgsl"), include_str!("factory/shadows.wgsl")),
+        _ => concat!(include_str!("factory.wgsl"), "fn sun(p: vec3f, n: vec3f) -> f32 { return 1.0; }\n"),
+    }
+}
+
+/// Every draw a minute has, in the order it needs them, for a picture whose
+/// 3D takes `samples`. (A test keeps it whole.)
+fn soon(mode: Mode, samples: u32) -> Vec<ShadeSoon> {
+    use ShadeBlend::{Additive, Alpha, AlphaToCoverage, Opaque};
+    let ultra = mode == Mode::Ultra;
+    // What each mode calls its own.
+    let of = |eco: &'static str, normal: &'static str, best: &'static str| match mode {
+        Mode::Economic => eco,
+        Mode::Normal => normal,
+        Mode::Ultra => best,
+    };
+    let kind = |vertex, fragment, blend, depth| ShadeSoon {
+        draw: ShadeDraw { vertex, fragment, first: 0, count: 0, blend, quads: vertex != "vs_sky" },
+        depth,
+        samples: if depth { samples } else { 1 },
+        fxaa: ultra && depth && samples == 1,
+        shadowed: ultra && depth,
+        casts: false,
+    };
+    let flat = [
+        ("vs_bay", "fs_plan_bay_build", Opaque),
+        ("vs_belt_flat", "fs_plan_belt", Opaque),
+        ("vs_glow", "fs_glow", Additive),
+        ("vs_glow_local", "fs_glow", Additive),
+        ("vs_bay", "fs_plan_bay", Opaque),
+    ];
+    let (thing, agent) = (of("fs_thing", "fs_thing", "fs_thing_ultra"), of("fs_agent", "fs_agent", "fs_agent_ultra"));
+    let belt = of("fs_belt", "fs_belt", "fs_belt_ultra");
+    let solid = [
+        ("vs_bay", of("fs_bay", "fs_bay", "fs_bay_ultra"), Opaque),
+        ("vs_belt", belt, Opaque),
+        ("vs_belt_far", belt, Opaque),
+        (of("vs_belt_flat", "vs_belt_flat_fine", "vs_belt_flat_fine"), of("fs_belt", "fs_belt_flat_fine", "fs_belt_flat_ultra"), Opaque),
+        ("vs_sky", of("fs_sky", "fs_sky_fine", "fs_sky_ultra"), Opaque),
+        ("vs_ring", of("fs_ring", "fs_ring_fine", "fs_ring_ultra"), Opaque),
+        (of("vs_box_listed", "vs_box", "vs_box"), of("fs_box", "fs_box_fine", "fs_box_ultra"), Opaque),
+        (of("vs_drum", "vs_drum_fine", "vs_drum_fine"), of("fs_drum", "fs_drum_fine", "fs_drum_ultra"), Opaque),
+        (of("vs_card_listed", "vs_card_fine", "vs_card_fine"), of("fs_card", "fs_card_fine", "fs_card_ultra"), if ultra && samples > 1 { AlphaToCoverage } else { Opaque }),
+        ("vs_ware", thing, Opaque),
+        ("vs_arm", thing, Opaque),
+        ("vs_local", agent, Opaque),
+        ("vs_traveller", agent, Opaque),
+        ("vs_glow", "fs_glow", Additive),
+        ("vs_glow_local", "fs_glow", Additive),
+        ("vs_shadow", "fs_shadow", Alpha),
+        ("vs_aura", of("fs_aura", "fs_aura_fine", "fs_aura_fine"), Additive),
+        ("vs_smoke", "fs_smoke", Alpha),
+        ("vs_light", of("fs_light", "fs_light_fine", "fs_light_fine"), Additive),
+        ("vs_chips", "fs_chips", Additive),
+        ("vs_courier", of("fs_courier", "fs_courier_fine", "fs_courier_fine"), Opaque),
+        ("vs_bay", of("fs_seal", "fs_seal", "fs_seal_ultra"), Opaque),
+        ("vs_crowd", "fs_crowd", Alpha),
+        ("vs_burst", "fs_burst", Additive),
+    ];
+    let mark = [
+        ("vs_bay_outer", "fs_mark_outer", Opaque),
+        ("vs_bay_emblem", "fs_mark_emblem", Opaque),
+        ("vs_bay_bar", "fs_mark_bar", Opaque),
+        ("vs_bay_word", "fs_mark_word", Opaque),
+        ("vs_crowd", "fs_crowd", Alpha),
+    ];
+    let mut all: Vec<_> = flat.into_iter().map(|(v, f, b)| kind(v, f, b, false)).collect();
+    if ultra {
+        let casts = [
+            ("vs_cast_box", ""),
+            ("vs_cast_drum", ""),
+            ("vs_cast_ring", ""),
+            ("vs_cast_card", "fs_cast_card"),
+            ("vs_cast_belt", ""),
+            ("vs_cast_ware", ""),
+            ("vs_cast_arm", ""),
+            ("vs_cast_local", ""),
+            ("vs_cast_agent", ""),
+            ("vs_cast_far_box", ""),
+            ("vs_cast_far_drum", ""),
+            ("vs_cast_far_ring", ""),
+            ("vs_cast_far_card", "fs_cast_card"),
+        ];
+        all.extend(casts.map(|(v, f)| ShadeSoon { casts: true, ..kind(v, f, Opaque, true) }));
+    }
+    // (Ultra's workers cast real ones.)
+    all.extend(solid.into_iter().filter(|(v, ..)| !ultra || *v != "vs_shadow").map(|(v, f, b)| kind(v, f, b, true)));
+    all.extend(mark.into_iter().map(|(v, f, b)| kind(v, f, b, false)));
+    all
+}
+
 /// The tiles in view, the nearest first: what they hide costs nothing.
 fn tiles_seen(c: &Camera, height: f64, tiles: &[Tile]) -> Vec<Seen> {
     let mut seen = Vec::new();
@@ -255,7 +404,26 @@ impl Factory {
     fn new(fixed: Option<u32>, mode: Mode, seed: u64) -> Factory {
         let mut rng = Rng::new(seed);
         let number = fixed.unwrap_or_else(|| (rng.next_u64() >> 32) as u32);
-        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number, mode), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), near_ids: Vec::new(), glow_ids: Vec::new(), listed: Vec::new(), sparse: false }
+        Factory {
+            time: 0.0,
+            tick: 0,
+            rng,
+            fixed,
+            mode,
+            show: Show::new(number, mode),
+            next: None,
+            last: None,
+            data: Vec::new(),
+            draws: Vec::new(),
+            casts: Default::default(),
+            soon: Vec::new(),
+            ink: Vec::new(),
+            near_ids: Vec::new(),
+            glow_ids: Vec::new(),
+            listed: Vec::new(),
+            sparse: false,
+            age: 0.0,
+        }
     }
 
     /// A number whose factory is none of the last two journeys, in another
@@ -404,6 +572,36 @@ impl Factory {
         opening::draw(&mut self.ink, t, w, h, c.half, &opening::Palette { line, ground, gold, blue, steel });
     }
 
+    /// What casts shadows at this moment. `near`: the agents by the lens.
+    fn cast(&mut self, c: &Camera, near: u32) {
+        use ShadeBlend::Opaque;
+        let maps = shadow_maps(c);
+        for (n, map) in maps.iter().enumerate() {
+            self.data[LIGHT + n] = map.map(|v| v as f32);
+        }
+        let draws = std::mem::take(&mut self.draws);
+        for (n, map) in maps.into_iter().enumerate() {
+            let Some(world) = &self.show.world else { break };
+            let rings = world.wheels.1;
+            let lit = tiles_lit(map, &world.tiles);
+            let any = 0.0..f64::INFINITY;
+            let far = n == 1;
+            self.tiles(|w| &w.boxes, &lit, any.clone(), 2.0, [if far { "vs_cast_far_box" } else { "vs_cast_box" }, ""], 12, Opaque);
+            self.tiles(|w| &w.drums, &lit, any.clone(), 3.0, [if far { "vs_cast_far_drum" } else { "vs_cast_drum" }, ""], 144, Opaque);
+            self.put(if far { "vs_cast_far_ring" } else { "vs_cast_ring" }, "", 0, rings * 1008, Opaque);
+            if !far {
+                self.tiles(|w| &w.belts, &lit, any.clone(), 0.0, ["vs_cast_belt", ""], 12, Opaque);
+                self.tiles(|w| &w.cargo, &lit, any.clone(), 0.0, ["vs_cast_ware", ""], 12, Opaque);
+                self.tiles(|w| &w.arms, &lit, any.clone(), 0.0, ["vs_cast_arm", ""], 60, Opaque);
+                self.tiles(|w| &w.locals, &lit, any.clone(), 0.0, ["vs_cast_local", ""], 60, Opaque);
+                self.put("vs_cast_agent", "", 0, near * 60, Opaque);
+            }
+            self.tiles(|w| &w.cards, &lit, any, 6.0, [if far { "vs_cast_far_card" } else { "vs_cast_card" }, "fs_cast_card"], 4, Opaque);
+            self.casts[n] = std::mem::take(&mut self.draws);
+        }
+        self.draws = draws;
+    }
+
     /// This frame's own rows of a kind start here.
     fn here(&mut self, of: Of) {
         self.data[BASES + of as usize / 4][of as usize % 4] = self.data.len() as f32;
@@ -441,12 +639,14 @@ impl Factory {
         let c = Camera::new(&self.show.route, t, aspect);
         self.sparse = false;
         self.draws.clear();
+        self.casts.iter_mut().for_each(Vec::clear);
         self.data.clear();
         if opening::shows(t) {
             self.ink(t, [w as f64, height], &c);
             // A few rectangles on a still ground are the window's own: only
-            // what moves is drawn again, by it and by the desktop.
-            self.sparse = inked && pixel == 1 && self.ink.len() <= FEW;
+            // what moves is drawn again, by it and by the desktop. (Not while
+            // shaders are asked for, which only a shaded picture does.)
+            self.sparse = inked && pixel == 1 && self.ink.len() <= FEW && self.age >= ASKING;
             if self.sparse {
                 return pixel;
             }
@@ -490,12 +690,25 @@ impl Factory {
         if seal_first {
             // Closing roofs sit over the machines; draw them first so early-Z
             // skips occluded buildings and gears underneath.
-            self.tiles(|w| &w.bays, &seen_tile, any.clone(), 0.0, ["vs_bay", "fs_seal"], 4, Opaque);
+            self.tiles(|w| &w.bays, &seen_tile, any.clone(), 0.0, ["vs_bay", "fs_seal_ultra"], 4, Opaque);
         }
+        let (thing, agent) = if ultra { ("fs_thing_ultra", "fs_agent_ultra") } else { ("fs_thing", "fs_agent") };
         let mut near = 0;
         if hardware {
             let n = of(self.show.world.as_ref(), |w| w.wheels);
-            self.put("vs_ring", if fine { "fs_ring_fine" } else { "fs_ring" }, 0, n * 1008, Opaque);
+            self.put(
+                "vs_ring",
+                if ultra {
+                    "fs_ring_ultra"
+                } else if fine {
+                    "fs_ring_fine"
+                } else {
+                    "fs_ring"
+                },
+                0,
+                n * 1008,
+                Opaque,
+            );
             if carrier {
                 self.here(Of::Courier);
                 let parts = courier_parts();
@@ -506,24 +719,27 @@ impl Factory {
             if eco {
                 self.listed(Of::BoxList, |w| &w.boxes, &seen, 3.4, ["vs_box_listed", "fs_box"], 12);
             } else if ultra {
-                self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4 * rows.max(1.0), ["vs_box", "fs_box_fine"], 12, Opaque);
+                self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4 * rows.max(1.0), ["vs_box", "fs_box_ultra"], 12, Opaque);
             } else {
                 self.tiles(|w| &w.boxes, &seen_box, any.clone(), 3.4, ["vs_box", "fs_box_fine"], 12, Opaque);
             }
-            self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
+            self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", thing], 12, Opaque);
             if fine {
-                self.tiles(|w| &w.drums, if ultra { &seen } else { &seen_tile }, any.clone(), 28.0 * q, ["vs_drum_fine", "fs_drum_fine"], 144, Opaque);
+                self.tiles(|w| &w.drums, if ultra { &seen } else { &seen_tile }, any.clone(), 28.0 * q, ["vs_drum_fine", if ultra { "fs_drum_ultra" } else { "fs_drum_fine" }], 144, Opaque);
             } else {
                 self.tiles(|w| &w.drums, &seen_tile, any.clone(), 28.0 * q, ["vs_drum", "fs_drum"], 72, Opaque);
             }
-            self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
-            self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
+            self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", thing], 60, Opaque);
+            self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", agent], 60, Opaque);
             if want_near {
                 let ids = std::mem::take(&mut self.near_ids);
                 near = self.pack_indices(Of::Near, &ids);
                 self.near_ids = ids;
             }
-            self.put("vs_traveller", "fs_agent", 0, near * 60, Opaque);
+            self.put("vs_traveller", agent, 0, near * 60, Opaque);
+            if ultra && c.deep > 0.0 {
+                self.cast(&c, near);
+            }
         }
         let draw_bays = |this: &mut Factory, seen_tile: &[Seen]| {
             if !(16.25..59.12).contains(&t) {
@@ -541,10 +757,13 @@ impl Factory {
             }
             let fragment = if plan {
                 if t < 22.0 { "fs_plan_bay_build" } else { "fs_plan_bay" }
-            } else if t < 51.25 {
-                "fs_bay"
             } else {
-                "fs_seal"
+                match (t < 51.25, ultra) {
+                    (true, true) => "fs_bay_ultra",
+                    (true, false) => "fs_bay",
+                    (false, true) => "fs_seal_ultra",
+                    (false, false) => "fs_seal",
+                }
             };
             if seen_tile.is_empty() {
                 let n = this.show.world.as_ref().map_or(0, |w| w.bays.sizes.len() as u32);
@@ -558,16 +777,18 @@ impl Factory {
             draw_bays(self, &seen_tile);
         }
         if (16.4..53.6).contains(&t) {
-            let [low, near_b] = if plan {
-                [inf; 2]
+            let [low, near_b] = if plan { [inf; 2] } else { [14.0 * q, 48.0 * q] };
+            let belt_fs = if plan {
+                "fs_plan_belt"
+            } else if ultra {
+                "fs_belt_ultra"
             } else {
-                [14.0 * q, 48.0 * q]
+                "fs_belt"
             };
-            let belt_fs = if plan { "fs_plan_belt" } else { "fs_belt" };
             let belt_seen = if plan || eco || ultra { &seen_tile } else { &seen };
             self.tiles(|w| &w.belts, belt_seen, near_b..inf, 0.0, ["vs_belt", belt_fs], 12, Opaque);
             self.tiles(|w| &w.belts, belt_seen, low..near_b, 0.0, ["vs_belt_far", belt_fs], 12, Opaque);
-            let flat_prog = if fine && !plan { ["vs_belt_flat_fine", "fs_belt_flat_fine"] } else { ["vs_belt_flat", belt_fs] };
+            let flat_prog = if fine && !plan { ["vs_belt_flat_fine", if ultra { "fs_belt_flat_ultra" } else { "fs_belt_flat_fine" }] } else { ["vs_belt_flat", belt_fs] };
             self.tiles(|w| &w.belts, belt_seen, 0.0..low, 0.0, flat_prog, 4, Opaque);
         }
         if !plan && !seal_first {
@@ -582,15 +803,17 @@ impl Factory {
                 self.listed(Of::CardList, |w| &w.cards, &seen, 8.0 * q, ["vs_card_listed", "fs_card"], 4);
             } else if ultra {
                 let blend = if msaa { ShadeBlend::AlphaToCoverage } else { Opaque };
-                self.tiles(|w| &w.cards, &seen, any.clone(), 9.5 * q, ["vs_card_fine", "fs_card_fine"], 4, blend);
+                self.tiles(|w| &w.cards, &seen, any.clone(), 9.5 * q, ["vs_card_fine", "fs_card_ultra"], 4, blend);
             } else {
                 self.tiles(|w| &w.cards, &seen_tile, any.clone(), 8.0 * q, ["vs_card_fine", "fs_card_fine"], 4, Opaque);
             }
         }
         if ultra && t > 26.25 && t < 54.6 {
-            self.put_mode("vs_sky", "fs_sky_fine", 0, 3, Opaque, false);
+            self.put_mode("vs_sky", "fs_sky_ultra", 0, 3, Opaque, false);
         }
-        self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
+        if !ultra {
+            self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
+        }
         if t > 28.0 && t < 51.4 {
             let n = of(self.show.world.as_ref(), |w| w.puffs);
             self.put("vs_smoke", "fs_smoke", 0, n * 4, Alpha);
@@ -687,6 +910,9 @@ impl Factory {
                 d[BASES + of as usize / 4][of as usize % 4] = row as f32;
             }
         }
+        if let Some(w) = &self.show.world {
+            d[LIGHT + 2] = row([f64::from(w.warm[0]), f64::from(w.warm[1]), 0.0, 0.0]);
+        }
         d[31] = to(c.right);
         d[32] = to(c.up);
         d[33] = to(c.back);
@@ -702,6 +928,8 @@ impl Module for Factory {
         }
         self.advance(f.dt);
         let pixel = self.frame(w as u32, h as u32);
+        let asking = self.age < ASKING;
+        self.age += f.dt as f64;
         let t = self.now();
         let depth = (TILT..54.95).contains(&t);
         let render_size = ultra_3d_size(self.mode, depth, w as u32, h as u32);
@@ -709,10 +937,29 @@ impl Module for Factory {
         let fxaa = self.mode == Mode::Ultra && depth && samples == 1;
         let viewport_scale = render_size.is_some();
         let kept = self.show.world.as_ref().map(|w| &w.kept);
+        if asking && self.soon.is_empty() {
+            self.soon = soon(self.mode, samples_for(self.mode, true, w as u32, h as u32));
+        }
+        let soon = if asking { &self.soon[..] } else { &[] };
+        let shadows = (self.mode == Mode::Ultra && depth).then_some(Shadows { size: SHADOW, maps: &self.casts });
         if self.sparse
             || !f.canvas.shade_scene(
                 f.rect,
-                &Shading { shader: include_str!("factory.wgsl"), pixel, depth, samples, fxaa, render_size, viewport_scale, ground: hex(colours::GROUND), kept, data: &self.data, draws: &self.draws, shadows: None, soon: &[] },
+                &Shading {
+                    shader: shader(self.mode),
+                    pixel,
+                    depth,
+                    samples,
+                    fxaa,
+                    render_size,
+                    viewport_scale,
+                    ground: hex(colours::GROUND),
+                    kept,
+                    data: &self.data,
+                    draws: &self.draws,
+                    shadows,
+                    soon,
+                },
             )
         {
             self.plain(f);
@@ -730,6 +977,10 @@ impl Module for Factory {
         }
         if self.time < 0.35 {
             return 0.35 - self.time;
+        }
+        // As often as the display shows them, and every other one at 240 Hz.
+        if self.mode == Mode::Ultra {
+            return 1.0 / 190.0;
         }
         // What moves over black shows every step. The rest has enough going
         // on to look right at half the display's frames.

@@ -1,5 +1,6 @@
 use super::{BASES, Factory, LOOP, Mode, Of, plan::World, route::*};
 use crate::Options;
+use crate::ShadeDraw;
 use std::{collections::BTreeSet, time::Duration};
 
 #[test]
@@ -42,13 +43,22 @@ fn a_number_is_always_the_same_factory() {
 /// every stretch a draw takes is instances that are there.
 #[test]
 fn a_minute_of_frames_stays_in_its_data() {
-    let source = include_str!("../factory.wgsl");
-    let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
     use naga::valid::{Capabilities, ValidationFlags, Validator};
-    Validator::new(ValidationFlags::all() - ValidationFlags::BINDINGS, Capabilities::empty()).validate(&module).unwrap();
+    let read = |mode| {
+        let source = super::shader(mode);
+        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
+        let info = Validator::new(ValidationFlags::all() - ValidationFlags::BINDINGS, Capabilities::empty()).validate(&module).unwrap();
+        // The entry points that need shadow maps to be there.
+        let maps: Vec<_> = module.global_variables.iter().filter(|(_, v)| v.name.as_ref().is_some_and(|n| n.ends_with("_shadow"))).map(|(h, _)| h).collect();
+        let shadowed: BTreeSet<String> = module.entry_points.iter().enumerate().filter(|(i, _)| maps.iter().any(|m| !info.get_entry_point(*i)[*m].is_empty())).map(|(_, e)| e.name.clone()).collect();
+        (module, shadowed)
+    };
+    let (module, _) = read(Mode::Ultra);
     let mut used = BTreeSet::new();
     let fireworks = (0..).find(|n| Traits::new(*n).event == Event::Fireworks).unwrap();
     for mode in [Mode::Economic, Mode::Normal, Mode::Ultra] {
+        let (_, shadowed) = read(mode);
+        assert_eq!(shadowed.is_empty(), mode != Mode::Ultra);
         for number in [0, 3, 5, 172, 26, fireworks] {
             let mut f = Factory::new(Some(number), mode, 1);
             let world = f.show.coming.recv_timeout(Duration::from_secs(60)).expect("a factory");
@@ -67,25 +77,37 @@ fn a_minute_of_frames_stays_in_its_data() {
                     // The roofs become the mark, though the camera is as
                     // straight above them as it is over the plan.
                     let bays = f.draws.iter().filter(|d| d.vertex == "vs_bay" && (51.25..54.95).contains(&f.time));
-                    assert!(bays.clone().all(|d| d.fragment == "fs_seal"), "{mode:?} {number} at {}", f.time);
+                    assert!(bays.clone().all(|d| d.fragment.starts_with("fs_seal")), "{mode:?} {number} at {}", f.time);
                     // The plan has no depth, palette or dither of its own.
                     assert!(f.time < 26.0 || f.draws.iter().all(|d| !d.fragment.starts_with("fs_plan")), "{mode:?} {number} at {}", f.time);
+                    // Its shaders were made ready before it came.
+                    let in_3d = (super::TILT..54.95).contains(&f.time);
+                    let ready = super::soon(mode, super::samples_for(mode, true, w, h));
+                    let ready = |d: &ShadeDraw, casts| ready.iter().any(|s| (s.draw.vertex, s.draw.fragment, s.draw.blend, s.depth, s.casts) == (d.vertex, d.fragment, d.blend, in_3d, casts));
                     for d in &f.draws {
+                        assert!(in_3d || !shadowed.contains(d.fragment), "{mode:?} at {}: {d:?} has no shadow maps", f.time);
+                        assert!(d.vertex == "vs_ink" || ready(d, false), "{mode:?} at {}: {d:?} is not made ready", f.time);
+                    }
+                    for d in f.casts.iter().flatten() {
+                        assert!(!shadowed.contains(d.fragment));
+                        assert!(ready(d, true), "{mode:?} at {}: {d:?} is not made ready", f.time);
+                    }
+                    for d in f.draws.iter().chain(f.casts.iter().flatten()) {
                         let (each, there) = match d.vertex {
-                            "vs_ring" => (1008, world.wheels.1),
-                            "vs_box" => (12, len(&world.boxes)),
+                            "vs_ring" | "vs_cast_ring" | "vs_cast_far_ring" => (1008, world.wheels.1),
+                            "vs_box" | "vs_cast_box" | "vs_cast_far_box" => (12, len(&world.boxes)),
                             "vs_box_listed" => (12, listed(&f, Of::BoxList)),
                             "vs_card_listed" => (4, listed(&f, Of::CardList)),
-                            "vs_ware" => (12, len(&world.cargo)),
+                            "vs_ware" | "vs_cast_ware" => (12, len(&world.cargo)),
                             "vs_drum" => (72, len(&world.drums)),
-                            "vs_drum_ultra" => (144, len(&world.drums)),
-                            "vs_card" | "vs_card_ultra" => (4, len(&world.cards)),
-                            "vs_arm" => (60, len(&world.arms)),
-                            "vs_local" => (60, len(&world.locals)),
+                            "vs_drum_fine" | "vs_cast_drum" | "vs_cast_far_drum" => (144, len(&world.drums)),
+                            "vs_card_fine" | "vs_cast_card" | "vs_cast_far_card" => (4, len(&world.cards)),
+                            "vs_arm" | "vs_cast_arm" => (60, len(&world.arms)),
+                            "vs_local" | "vs_cast_local" => (60, len(&world.locals)),
                             "vs_glow_local" => (4, len(&world.locals)),
                             "vs_glow" => (4, world.travellers.1),
-                            "vs_belt" | "vs_belt_far" => (12, len(&world.belts)),
-                            "vs_belt_flat" | "vs_belt_flat_ultra" => (4, len(&world.belts)),
+                            "vs_belt" | "vs_belt_far" | "vs_cast_belt" => (12, len(&world.belts)),
+                            "vs_belt_flat" | "vs_belt_flat_fine" => (4, len(&world.belts)),
                             "vs_bay" | "vs_bay_outer" | "vs_bay_emblem" | "vs_bay_bar" | "vs_bay_word" => (4, len(&world.bays)),
                             "vs_light" => (4, world.lights.1),
                             "vs_smoke" => (4, world.puffs.1),
@@ -99,9 +121,9 @@ fn a_minute_of_frames_stays_in_its_data() {
                         }
                         assert!(d.count > 0 && d.first % each == 0 && d.count % each == 0 && d.first + d.count <= each * there, "{mode:?} {number} at {}: {d:?}", f.time);
                         if (51.25..54.95).contains(&f.time) && d.vertex == "vs_bay" {
-                            assert_eq!(d.fragment, "fs_seal", "{mode:?} {number} at {}", f.time);
+                            assert!(d.fragment.starts_with("fs_seal"), "{mode:?} {number} at {}", f.time);
                         }
-                        for name in [d.vertex, d.fragment] {
+                        for name in [d.vertex, d.fragment].into_iter().filter(|n| !n.is_empty()) {
                             assert!(module.entry_points.iter().any(|e| e.name == name), "missing {name}");
                             used.insert(name);
                         }
@@ -140,5 +162,25 @@ fn simd_cull_matches_scalar() {
                 }
             }
         }
+    }
+}
+
+/// Only a shaded picture carries the list of shaders to make ready, so the
+/// opening must be one until that list was sent.
+#[test]
+fn the_opening_asks_for_its_shaders() {
+    for mode in [Mode::Economic, Mode::Normal, Mode::Ultra] {
+        let mut f = Factory::new(Some(0), mode, 1);
+        let mut later = 0;
+        for i in 0..60 {
+            f.time = i as f64 * 0.05;
+            f.age = 0.0;
+            f.frame(1920, 1080);
+            assert!(!f.sparse, "{mode:?} at {} asks for nothing", f.time);
+            f.age = super::ASKING;
+            f.frame(1920, 1080);
+            later += f.sparse as u32;
+        }
+        assert!(later > 0, "{mode:?} never leaves the opening to the window");
     }
 }
