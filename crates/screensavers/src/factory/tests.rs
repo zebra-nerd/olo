@@ -112,6 +112,7 @@ fn a_minute_of_frames_stays_in_its_data() {
                             "vs_light" => (4, world.lights.1),
                             "vs_smoke" => (4, world.puffs.1),
                             "vs_crowd" => (4, world.crowd.1),
+                            "vs_sign" => (16, world.signs.1),
                             "vs_ink" => (4, f.ink.len() as u32),
                             _ if d.quads => (4, u32::MAX / 4),
                             _ => (3, u32::MAX / 3),
@@ -182,5 +183,25 @@ fn the_opening_asks_for_its_shaders() {
             later += f.sparse as u32;
         }
         assert!(later > 0, "{mode:?} never leaves the opening to the window");
+    }
+}
+
+/// The time is on screens the camera comes to, wherever it flies.
+#[test]
+fn the_time_is_on_the_way() {
+    use super::signs;
+    for (text, shown) in [("23:40", [2, 3, 4, 0]), ("9:05", [10, 9, 0, 5]), ("09:05", [0, 9, 0, 5]), ("0:07", [10, 0, 0, 7])] {
+        let n = signs::digits(text) as u32;
+        assert_eq!([n / 1331, n / 121 % 11, n / 11 % 11, n % 11], shown, "{text}");
+    }
+    assert_eq!(signs::digits("٩:٠٥"), -1.0);
+    // One of each journey, and one with a carrier in its sky.
+    for number in [0, 3, 5, 26, 172] {
+        let traits = Traits::new(number);
+        let path = fly_through(&traits);
+        let w = World::new(traits, &path, false);
+        let shown = w.legible(&path);
+        let read = shown.iter().filter(|k| **k > 0.5).count();
+        assert!((2..=8).contains(&w.signs.1) && read * 5 > shown.len() * 2, "{number}: {} screens, read at {read} of {} steps", w.signs.1, shown.len());
     }
 }

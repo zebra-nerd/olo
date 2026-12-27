@@ -550,6 +550,86 @@ fn box_look(v: Panel, ultra: bool) -> vec3f {
 @fragment fn fs_box_fine(v: Panel) -> @location(0) vec4f { return solid(box_look(v, false), v.at); }
 @fragment fn fs_box_ultra(v: Panel) -> @location(0) vec4f { return vec4f(box_look(v, true), 1.0); }
 
+// ------------------------------------------------------------ the time
+// Screens with the time of day, in digits of three by five cells: one cell of
+// margin above and below, seven to a screen's height.
+const DIGITS = array<u32, 11>(31599u, 11415u, 29671u, 29647u, 23497u, 31183u, 31215u, 29257u, 31727u, 31695u, 0u);
+struct Sign {
+    @builtin(position) at: vec4f,
+    @location(0) p: vec3f,
+    // In cells from the middle.
+    @location(1) q: vec2f,
+    @location(2) @interpolate(flat) half: vec2f,
+    @location(3) @interpolate(flat) on: f32,
+}
+@vertex fn vs_sign(@builtin(vertex_index) id: u32) -> Sign {
+    var v: Sign;
+    v.at = GONE;
+    let r = u32(b_scene[LIGHT + 2u].z) + (id >> 4u) * 2u;
+    let a = b_kept[r];
+    let b = b_kept[r + 1u];
+    let t = now();
+    let side = select(1.0, -1.0, (id & 4u) != 0u);
+    let along_x = (id & 8u) != 0u;
+    let n = select(vec3f(side, 0.0, 0.0), vec3f(0.0, 0.0, side), along_x);
+    let wide = select(a.w, a.z, along_x);
+    let high = (b.y - b.x) * 0.5;
+    let middle = vec3f(a.x, b.x + high, a.y) + n * select(a.z, a.w, along_x);
+    let d = eye() - middle;
+    // (A hoarding has nothing on its edges.)
+    if t < b.z - 0.2 || wide < 1.0 || dot(d, n) <= 0.0 { return v; }
+    let c = corner(id & 3u);
+    let l = c * (vec2f(wide, high) - 0.06);
+    v.p = middle + n * (0.02 + 0.0012 * length(d)) + vec3f(n.z, 0.0, -n.x) * l.x + vec3f(0.0, l.y, 0.0);
+    v.half = vec2f(wide, high) * 3.5 / high;
+    v.q = l * 3.5 / high;
+    // It comes on with a blink, and goes off before the roofs close.
+    let up = t - b.z;
+    v.on = max(smoothstep(0.0, 0.12, up) * (1.0 - smoothstep(0.16, 0.24, up)) * 0.5, smoothstep(0.3, 0.7, up)) * (1.0 - smoothstep(50.7, 51.4, t));
+    v.on *= (1.0 - unlit(v.p.xz)) * (1.0 - mono());
+    v.at = clip(v.p);
+    return v;
+}
+// Whether the cell at `q` (from the digits' top left) is lit.
+fn cell_lit(q: vec2f, time: u32) -> f32 {
+    if q.x < 0.0 || q.y < 0.0 || q.x >= 17.0 || q.y >= 5.0 { return 0.0; }
+    let x = u32(q.x);
+    let y = u32(q.y);
+    if x == 8u { return select(0.0, 1.0, y == 1u || y == 3u); }
+    let i = select(x, x - 2u, x > 8u);
+    if i % 4u == 3u { return 0.0; }
+    var digits = vec4u(time / 1331u, time / 121u % 11u, time / 11u % 11u, time % 11u);
+    var all = DIGITS;
+    return f32((all[digits[i / 4u]] >> (14u - y * 3u - i % 4u)) & 1u);
+}
+@fragment fn fs_sign(v: Sign) -> @location(0) vec4f {
+    let fw = max(fwidth(v.q), vec2f(1e-4));
+    let e = v.half - abs(v.q);
+    let known = b_scene[LIGHT + 2u].w;
+    var lit = 0.0;
+    var near_it = 0.0;
+    if known >= 0.0 && min(e.x, e.y) > 0.0 {
+        let time = u32(known);
+        // (A time of three digits is in the middle too.)
+        let q = vec2f(v.q.x + select(8.5, 10.5, time / 1331u == 10u), 2.5 - v.q.y);
+        for (var i = 0u; i < 9u; i++) {
+            let o = vec2f(f32(i % 3u), f32(i / 3u)) - 1.0;
+            lit += cell_lit(q + o * fw * 0.333, time) / 9.0;
+            near_it += cell_lit(q + o * 0.62, time) / 9.0;
+        }
+    }
+    // Close by, each cell is four by four lamps.
+    let close = 1.0 - smoothstep(0.025, 0.09, max(fw.x, fw.y));
+    let lamps = abs(fract(v.q * 4.0) - 0.5);
+    let bulb = 1.0 - smoothstep(0.36, 0.5, max(lamps.x, lamps.y));
+    let frame = 1.0 - smoothstep(0.22, 0.22 + max(fw.x, fw.y), min(e.x, e.y));
+    var c = mix(INK * 0.7 + blue() * 0.035 * (1.0 + v.q.y / 3.5), plate() * 1.3, frame);
+    c += (0.018 + 0.02 * v.on) * bulb * close * (1.0 - frame);
+    let glow = YEL * v.on * (lit * mix(1.0, 0.45 + 0.75 * bulb, close) + select(0.16 * near_it, 0.0, art()) * (1.0 - lit));
+    let air = 1.0 - 0.75 * haziness(v.p);
+    return solid(haze(c, v.p) * (1.0 - lit * v.on * air) + glow * air, v.at);
+}
+
 // ------------------------------------------------------------ gears
 struct Gear {
     @builtin(position) at: vec4f,

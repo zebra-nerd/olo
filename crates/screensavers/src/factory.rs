@@ -12,6 +12,7 @@ mod cull;
 mod opening;
 mod plan;
 mod route;
+mod signs;
 
 use crate::{Color32, Frame, Info, Module, Opt, Options, Rect, Rng, ShadeBlend, ShadeDraw, ShadeSoon, Shading, Shadows, get_text, get_usize, pos2, vec2};
 use colours::{Rgb, hex};
@@ -116,6 +117,8 @@ struct Factory {
     sparse: bool,
     /// Seconds since it was made, whatever the loop is at.
     age: f64,
+    /// The time of day, as the shader takes it (`signs::digits`).
+    clock: f32,
 }
 
 /// A tile in view, and the pixels a unit takes at its nearest point.
@@ -321,6 +324,7 @@ fn soon(mode: Mode, samples: u32) -> Vec<ShadeSoon> {
         (of("vs_card_listed", "vs_card_fine", "vs_card_fine"), of("fs_card", "fs_card_fine", "fs_card_ultra"), if ultra && samples > 1 { AlphaToCoverage } else { Opaque }),
         ("vs_ware", thing, Opaque),
         ("vs_arm", thing, Opaque),
+        ("vs_sign", "fs_sign", Opaque),
         ("vs_local", agent, Opaque),
         ("vs_traveller", agent, Opaque),
         ("vs_glow", "fs_glow", Additive),
@@ -423,6 +427,7 @@ impl Factory {
             listed: Vec::new(),
             sparse: false,
             age: 0.0,
+            clock: -1.0,
         }
     }
 
@@ -730,6 +735,8 @@ impl Factory {
                 self.tiles(|w| &w.drums, &seen_tile, any.clone(), 28.0 * q, ["vs_drum", "fs_drum"], 72, Opaque);
             }
             self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", thing], 60, Opaque);
+            let n = of(self.show.world.as_ref(), |w| w.signs);
+            self.put("vs_sign", "fs_sign", 0, n * 16, Opaque);
             self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", agent], 60, Opaque);
             if want_near {
                 let ids = std::mem::take(&mut self.near_ids);
@@ -911,7 +918,7 @@ impl Factory {
             }
         }
         if let Some(w) = &self.show.world {
-            d[LIGHT + 2] = row([f64::from(w.warm[0]), f64::from(w.warm[1]), 0.0, 0.0]);
+            d[LIGHT + 2] = row([f64::from(w.warm[0]), f64::from(w.warm[1]), f64::from(w.signs.0), f64::from(self.clock)]);
         }
         d[31] = to(c.right);
         d[32] = to(c.up);
@@ -927,6 +934,10 @@ impl Module for Factory {
             return;
         }
         self.advance(f.dt);
+        // (Twice a second is soon enough.)
+        if self.clock < 0.0 || (self.age * 2.0).floor() != ((self.age - f64::from(f.dt)) * 2.0).floor() {
+            self.clock = f.canvas.clock().map_or(-1.0, |(time, _)| signs::digits(&time));
+        }
         let pixel = self.frame(w as u32, h as u32);
         let asking = self.age < ASKING;
         self.age += f.dt as f64;

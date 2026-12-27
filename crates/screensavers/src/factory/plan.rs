@@ -7,6 +7,7 @@ use super::{
     colours::{nearest, swatches},
     cull::Travellers,
     route::{Step, Traits},
+    signs::{self, Heights, Site},
 };
 use std::{cell::Cell, f64::consts::PI, sync::Arc};
 
@@ -146,6 +147,10 @@ pub struct World {
     pub crowd: (u32, u32),
     pub lights: (u32, u32),
     pub puffs: (u32, u32),
+    /// The screens with the time.
+    pub signs: (u32, u32),
+    #[cfg(test)]
+    placed: (Vec<signs::Sign>, Heights),
     /// Those that go farther than their tile: with a fixed way, then the
     /// walkers.
     pub travellers: (u32, u32),
@@ -761,6 +766,12 @@ fn flight(rnd: &Random, giant: bool, path: &[Step], high: &[&Plot]) -> Option<([
 }
 
 impl World {
+    /// How well the time is read along the way (`signs::legible`).
+    #[cfg(test)]
+    pub fn legible(&self, path: &[Step]) -> Vec<f64> {
+        signs::legible(&self.placed.0, &self.placed.1, path)
+    }
+
     pub fn new(mut tr: Traits, path: &[Step], rich: bool) -> World {
         let rnd = Random::new(if tr.classic() { 20_261_227 } else { tr.seed });
         let mut cutter = Cutter { rnd: &rnd, traits: &tr, leaves: Vec::new(), cuts: Vec::new() };
@@ -1116,6 +1127,31 @@ impl World {
             let sorted: Vec<&[f64; 12]> = order.iter().map(|i| &belts[*i as usize]).collect();
             keep.layer(&roads.cargo, |c| on_belt(sorted[c[0] as usize]), |_| 1.0)
         };
+        // The screens draw nothing at random: the factory is as it was.
+        let sites: Vec<Site> = plots.iter().map(|l| Site { x: l.x, z: l.z, hx: l.hx, hz: l.hz, height: l.height, rise: l.rise, rise_for: l.rise_for, spire: l.kind == Some(Kind::Spire) }).collect();
+        let mut heights = Heights::new();
+        for l in &plots {
+            heights.raise(l.x, l.z, l.hx, l.hz, l.height);
+        }
+        for b in roads.belts.iter().filter(|b| b[4] > 1.0) {
+            heights.raise((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, (b[0] - b[2]).abs() / 2.0 + b[5], (b[1] - b[3]).abs() / 2.0 + b[5], b[4] + 0.6);
+        }
+        // (Out of the way of what crosses the sky.)
+        let placed = signs::place(&sites, &heights, path, if tr.flight().is_some() { 12.0 } else { 26.0 }, if tr.canyon() { 8 } else { 5 });
+        let mut screens: Vec<[f64; 8]> = Vec::new();
+        for s in &placed {
+            let l = &sites[s.site];
+            let (height, rise, rise_for) = if s.legs { (s.y1, l.rise, l.rise_for.min(3.0)) } else { (l.height, l.rise, l.rise_for) };
+            let mut part = |x: f64, z: f64, hx: f64, hz: f64, y0: f64, y1: f64, seed: f64| w.boxes.push([x, z, hx, hz, y0, y1, height, seed, l.rise, 0.4, rise, rise_for, STEEL, 0.0, 0.0, 0.5]);
+            part(s.x, s.z, s.hx, s.hz, s.y0, s.y1, 0.0);
+            if s.legs {
+                let (a, b) = ((s.hx * 0.72).min(l.hx * 0.8), (s.hz * 0.72).min(l.hz * 0.8));
+                for (i, j) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    part(s.x + i * a, s.z + j * b, 0.2, 0.2, 0.2, s.y0, 0.6);
+                }
+            }
+            screens.push([s.x, s.z, s.hx, s.hz, s.y0, s.y1, rise + rise_for, 0.0]);
+        }
         // Ground slabs are already drawn as the continuous plan.
         w.boxes.retain(|b| b[6] >= 0.0 || b[5] > 0.4);
         let (wheels, middling): (Vec<_>, Vec<_>) = w.big.iter().copied().partition(|g| g[10] > 0.7);
@@ -1157,6 +1193,9 @@ impl World {
             crowd: keep.all(&crowd),
             lights: keep.all(&w.lights),
             puffs: keep.all(&puffs),
+            signs: keep.all(&screens),
+            #[cfg(test)]
+            placed: (placed, heights),
             travellers: keep.all(&agents[local..]),
             flights: fixed - local,
             cull: Travellers::new(&agents[local..], fixed - local),

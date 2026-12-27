@@ -435,6 +435,7 @@ pub struct Step {
     pub eye: [f64; 3],
     pub look: [f64; 3],
     pub lowest: f64,
+    pub camera: Camera,
 }
 
 pub fn fly_through(tr: &Traits) -> Vec<Step> {
@@ -448,7 +449,7 @@ pub fn fly_through(tr: &Traits) -> Vec<Step> {
         let rise = 2.5 * smooth(t, 37.5, 39.2) * (1.0 - smooth(t, 44.0, 45.5)) + 17.0 * smooth(t, 44.6, 46.3) * (1.0 - smooth(t, 46.6, 48.5));
         let target = c.eye[1] - c.back[1] * c.far;
         let tall = c.eye[1] + target * lift + rise;
-        out.push(Step { t, eye: c.eye, look: c.back.map(|v| -v), lowest: c.eye[1].min(tall / 2.0) });
+        out.push(Step { t, eye: c.eye, look: c.back.map(|v| -v), lowest: c.eye[1].min(tall / 2.0), camera: c });
         t += 0.12;
     }
     out
