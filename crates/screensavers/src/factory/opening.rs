@@ -133,6 +133,7 @@ fn square(s: &mut Sheet, t: f64, unit: f64, weight: f64, hair: f64, home: f64, w
 }
 
 /// `p`: pixels to a unit of the plan.
+#[allow(clippy::too_many_arguments)]
 fn army(s: &mut Sheet, t: f64, p: f64, unit: f64, weight: f64, hair: f64, c: &Palette, eco: bool) {
     let ramp = |a: f64, b: f64| smooth(t, a, b);
     let age = t - 7.0;

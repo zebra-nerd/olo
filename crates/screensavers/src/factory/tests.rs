@@ -68,13 +68,14 @@ fn a_minute_of_frames_stays_in_its_data() {
                             "vs_box" => (12, len(&world.boxes)),
                             "vs_ware" => (12, len(&world.cargo)),
                             "vs_drum" => (72, len(&world.drums)),
-                            "vs_card" => (4, len(&world.cards)),
+                            "vs_drum_ultra" => (144, len(&world.drums)),
+                            "vs_card" | "vs_card_ultra" => (4, len(&world.cards)),
                             "vs_arm" => (60, len(&world.arms)),
                             "vs_local" => (60, len(&world.locals)),
                             "vs_glow_local" => (4, len(&world.locals)),
                             "vs_glow" => (4, world.travellers.1),
                             "vs_belt" | "vs_belt_far" => (12, len(&world.belts)),
-                            "vs_belt_flat" => (4, len(&world.belts)),
+                            "vs_belt_flat" | "vs_belt_flat_ultra" => (4, len(&world.belts)),
                             "vs_bay" | "vs_bay_outer" | "vs_bay_emblem" | "vs_bay_bar" | "vs_bay_word" => (4, len(&world.bays)),
                             "vs_light" => (4, world.lights.1),
                             "vs_smoke" => (4, world.puffs.1),
@@ -88,6 +89,9 @@ fn a_minute_of_frames_stays_in_its_data() {
                             assert!(d.first % 4 == 0 && d.count % 4 == 0, "{mode:?} {number} at {}: {d:?}", f.time);
                         }
                         assert!(d.count > 0 && d.first % each == 0 && d.count % each == 0 && d.first + d.count <= each * there, "{mode:?} {number} at {}: {d:?}", f.time);
+                        if (51.25..54.95).contains(&f.time) && d.vertex == "vs_bay" {
+                            assert_eq!(d.fragment, "fs_seal", "{mode:?} {number} at {}", f.time);
+                        }
                         for name in [d.vertex, d.fragment] {
                             assert!(module.entry_points.iter().any(|e| e.name == name), "missing {name}");
                             used.insert(name);
