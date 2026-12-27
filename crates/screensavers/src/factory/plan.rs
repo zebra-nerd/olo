@@ -5,6 +5,7 @@
 use super::{
     ARMY, TILT,
     colours::{nearest, swatches},
+    cull::Travellers,
     route::{Step, Traits},
 };
 use std::{cell::Cell, f64::consts::PI, sync::Arc};
@@ -146,7 +147,10 @@ pub struct World {
     /// Those that go farther than their tile: with a fixed way, then the
     /// walkers.
     pub travellers: (u32, u32),
+    #[cfg_attr(not(test), allow(dead_code))]
     pub flights: usize,
+    /// Structure-of-arrays copy of `travellers` for SIMD frustum culling.
+    pub cull: Travellers,
     /// The nearest of the palette's colours to any colour, for the show
     /// and for the mark at its end.
     pub nearest: [u32; 2],
@@ -1127,6 +1131,7 @@ impl World {
             puffs: keep.all(&puffs),
             travellers: keep.all(&agents[local..]),
             flights: fixed - local,
+            cull: Travellers::new(&agents[local..], fixed - local),
             nearest: [false, true].map(|closing| {
                 let first = keep.rows.len() as u32;
                 keep.rows.extend(nearest(&swatches(&tr, closing)));

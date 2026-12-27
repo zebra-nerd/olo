@@ -641,6 +641,7 @@ fn flight(a: Agent, t: f32) -> f32 { return fract(t * 0.9 / (4.0 + distance(a.g0
 fn local_(i: u32) -> Agent { return agent(base(7u) + i * 4u); }
 fn traveller(i: u32) -> Agent { return agent(base(8u) + i * 4u); }
 fn near_one(i: u32) -> Agent { return traveller(u32(b_scene[base(16u) + i / 4u][i % 4u])); }
+fn glow_one(i: u32) -> Agent { return traveller(u32(b_scene[base(17u) + i / 4u][i % 4u])); }
 fn place(a: Agent, t: f32) -> vec3f {
     let g0 = a.g0;
     let g1 = a.g1;
@@ -787,7 +788,7 @@ fn dot_of(a: Agent, id: u32) -> Dot {
     v.g *= smoothstep(21.32, 23.48, t);
     return v;
 }
-@vertex fn vs_glow(@builtin(vertex_index) id: u32) -> Dot { return dot_of(traveller(id >> 2u), id & 3u); }
+@vertex fn vs_glow(@builtin(vertex_index) id: u32) -> Dot { return dot_of(glow_one(id >> 2u), id & 3u); }
 @vertex fn vs_glow_local(@builtin(vertex_index) id: u32) -> Dot { return dot_of(local_(id >> 2u), id & 3u); }
 @fragment fn fs_glow(v: Dot) -> @location(0) vec4f {
     let a = max(0.0, 1.0 - length(v.q));

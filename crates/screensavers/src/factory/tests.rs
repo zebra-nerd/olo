@@ -100,3 +100,31 @@ fn a_minute_of_frames_stays_in_its_data() {
         assert!(used.contains(e.name.as_str()), "{} is never drawn", e.name);
     }
 }
+
+#[test]
+fn simd_cull_matches_scalar() {
+    use super::cull::CullParams;
+    for number in [0, 3, 5, 172] {
+        let traits = Traits::new(number);
+        let route = Route::new(&traits);
+        let path = fly_through(&traits);
+        let world = World::new(traits, &path);
+        let mut s_near = Vec::new();
+        let mut s_glow = Vec::new();
+        let mut v_near = Vec::new();
+        let mut v_glow = Vec::new();
+        for &t in &[22.5, 25.0, 28.0, 33.0, 38.0, 42.0, 47.0, 52.0] {
+            let c = Camera::new(&route, t, 16.0 / 9.0);
+            for glow_step in [1usize, 2, 4] {
+                let p = CullParams::new(&c, 480.0, 270.0, 3.9, t, t, t >= 26.6, true, glow_step);
+                world.cull.cull_scalar(&p, &mut s_near, &mut s_glow);
+                world.cull.cull(&p, &mut v_near, &mut v_glow);
+                assert_eq!(s_near, v_near, "near mismatch for factory {number} at {t} step {glow_step}");
+                assert_eq!(s_glow, v_glow, "glow mismatch for factory {number} at {t} step {glow_step}");
+                for &id in s_near.iter().chain(s_glow.iter()) {
+                    assert!(id < world.travellers.1, "index {id} out of bounds");
+                }
+            }
+        }
+    }
+}

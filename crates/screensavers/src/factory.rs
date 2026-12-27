@@ -8,12 +8,14 @@
 //! happen there; the next one is made on a thread while this one shows.
 
 mod colours;
+mod cull;
 mod opening;
 mod plan;
 mod route;
 
 use crate::{Color32, Frame, Info, Module, Opt, Options, Rect, Rng, ShadeBlend, ShadeDraw, Shading, get_text, get_usize, pos2, vec2};
 use colours::{Rgb, hex};
+use cull::CullParams;
 use plan::{ACROSS, Layer, TILE, Tile, WORLD, World};
 use route::{Camera, Event, Journey, Route, Traits, smooth};
 use std::sync::mpsc::{Receiver, channel};
@@ -96,6 +98,8 @@ struct Factory {
     data: Vec<[f32; 4]>,
     draws: Vec<ShadeDraw>,
     ink: Vec<opening::Ink>,
+    near_ids: Vec<u32>,
+    glow_ids: Vec<u32>,
     /// The ink is all there is, and little enough to be the window's own.
     sparse: bool,
 }
@@ -128,6 +132,7 @@ enum Of {
     Courier,
     Ink,
     Near,
+    Glow,
 }
 
 /// The parts of the courier: middle and half its size, its paint (yellow,
@@ -205,7 +210,7 @@ impl Factory {
     fn new(fixed: Option<u32>, mode: Mode, seed: u64) -> Factory {
         let mut rng = Rng::new(seed);
         let number = fixed.unwrap_or_else(|| (rng.next_u64() >> 32) as u32);
-        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), sparse: false }
+        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), near_ids: Vec::new(), glow_ids: Vec::new(), sparse: false }
     }
 
     /// A number whose factory is none of the last two journeys, in another
@@ -279,54 +284,48 @@ impl Factory {
         self.show.world = Some(world);
     }
 
-    /// Those who travel are looked up one by one: a body for the near ones,
-    /// a dot for the rest. Writes down which are near, four to a row.
-    fn travellers(&mut self, t: f64, c: &Camera, height: f64, body: f64) -> u32 {
-        let Some(world) = &self.show.world else { return 0 };
+    /// Pack a slice of traveller indices into `self.data`, four to a row.
+    fn pack_indices(&mut self, of: Of, ids: &[u32]) -> u32 {
+        self.here(of);
+        for chunk in ids.chunks(4) {
+            let mut row = [0.0; 4];
+            for (slot, &id) in row.iter_mut().zip(chunk) {
+                *slot = id as f32;
+            }
+            self.data.push(row);
+        }
+        ids.len() as u32
+    }
+
+    /// Culls travellers into `near_ids` (3D bodies/shadows) and `glow_ids`
+    /// (distant yellow glows) using SoA SIMD.
+    fn cull_travellers(&mut self, t: f64, c: &Camera, width: f64, height: f64, body: f64, want_near: bool, want_glow: bool, glow_step: usize) {
+        self.near_ids.clear();
+        self.glow_ids.clear();
+        let Some(world) = &self.show.world else { return };
         let big = if world.traits.event == Event::Giant { 18.0 } else { 1.0 };
-        if height / (2.0 * c.half) * big <= 0.7 * body {
-            return 0;
+        let need_near = want_near && height / (2.0 * c.half) * big > 0.7 * body;
+        if !need_near && !want_glow {
+            return;
         }
-        let (first, count) = world.travellers;
-        let mut n = 0;
-        for (i, a) in world.kept[first as usize..(first + count * 4) as usize].as_chunks::<4>().0.iter().enumerate() {
-            let [a0, a1, a2] = [0, 1, 2].map(|i| a[i].map(f64::from));
-            if t < a1[0] || t >= a1[2] {
-                continue;
+        let t_glow = if t < 26.0 {
+            t.min(24.4)
+        } else if t < 30.0 {
+            t - 1.6 * (1.0 - smooth(t, 26.0, 30.0))
+        } else {
+            t
+        };
+        if !want_glow || (t_glow - t).abs() < 1e-9 {
+            let p = CullParams::new(c, width, height, body, t, t, need_near, want_glow, glow_step);
+            world.cull.cull(&p, &mut self.near_ids, &mut self.glow_ids);
+        } else {
+            if need_near {
+                let p = CullParams::new(c, width, height, body, t, t, true, false, glow_step);
+                world.cull.cull(&p, &mut self.near_ids, &mut self.glow_ids);
             }
-            let (at, size) = ([a0[0], a0[1]], a1[3]);
-            let to = |u: f64| [at[0] + (a0[2] - at[0]) * u, at[1] + (a0[3] - at[1]) * u];
-            let (p, y) = if i < world.flights {
-                let long = (a0[0] - a0[2]).hypot(a0[1] - a0[3]);
-                let u = (t * 0.9 / (4.0 + long * 0.5) + a2[3]).fract() * 2.0;
-                let u = if u > 1.0 { 2.0 - u } else { u };
-                let u = u * u * (3.0 - 2.0 * u);
-                (to(u), a1[1] + (a2[1] - a1[1]) * u + a2[2] * 4.0 * u * (1.0 - u))
-            } else {
-                // (Every avenue is as long as the plan.)
-                (to(((a2[1] + t * a1[1]) / (2.0 * WORLD)).fract()), 0.0)
-            };
-            let w = c.m[0][3] * p[0] + c.m[1][3] * y + c.m[2][3] * p[1] + c.m[3][3];
-            if w < c.near || size * c.focal * height / 2.0 < w * body * 0.95 {
-                continue;
-            }
-            let [x, y, w] = c.place([p[0], y, p[1]]);
-            let edge = w + (1.2 + 2.0 * size) * c.focal;
-            if x.abs() > edge || y.abs() > edge {
-                continue;
-            }
-            if n % 4 == 0 {
-                self.data.push([0.0; 4]);
-            }
-            if let Some(row) = self.data.last_mut() {
-                row[n as usize % 4] = i as f32;
-            }
-            n += 1;
-            if n == 3000 {
-                break;
-            }
+            let p = CullParams::new(c, width, height, body, t, t_glow, false, true, glow_step);
+            world.cull.cull(&p, &mut self.near_ids, &mut self.glow_ids);
         }
-        n
     }
 
     /// This frame's own rows of a kind start here.
@@ -392,6 +391,9 @@ impl Factory {
 
         let hardware = t > 26.38 && t < 53.7;
         let carrier = t > 37.15 && t < 44.6;
+        let want_near = hardware && t >= 26.6;
+        let want_glow = self.show.world.is_some() && t > 21.3 && t < 53.7;
+        self.cull_travellers(t, &c, w as f64, height, body, want_near, want_glow, 1);
         let mut near = 0;
         if hardware {
             let n = of(self.show.world.as_ref(), |w| w.wheels);
@@ -408,9 +410,10 @@ impl Factory {
             self.tiles(|w| &w.drums, &seen_tile, any.clone(), 28.0 * q, ["vs_drum", "fs_drum"], 72, Opaque);
             self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
             self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
-            if t >= 26.6 {
-                self.here(Of::Near);
-                near = self.travellers(t, &c, height, body);
+            if want_near {
+                let ids = std::mem::take(&mut self.near_ids);
+                near = self.pack_indices(Of::Near, &ids);
+                self.near_ids = ids;
             }
             self.put("vs_traveller", "fs_agent", 0, near * 60, Opaque);
         }
@@ -492,7 +495,9 @@ impl Factory {
             }
             if t > 21.3 && t < 53.7 {
                 self.tiles(|w| &w.locals, &seen_tile, any, 0.0, ["vs_glow_local", "fs_glow"], 4, Additive);
-                let n = of(self.show.world.as_ref(), |w| w.travellers);
+                let ids = std::mem::take(&mut self.glow_ids);
+                let n = self.pack_indices(Of::Glow, &ids);
+                self.glow_ids = ids;
                 self.put("vs_glow", "fs_glow", 0, n * 4, Additive);
             }
             if event == Event::Fireworks && t > 44.8 && t < 51.5 {
