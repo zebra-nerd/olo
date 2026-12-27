@@ -75,7 +75,7 @@ fn a_minute_of_frames_stays_in_its_data() {
                             "vs_glow" => (4, world.travellers.1),
                             "vs_belt" | "vs_belt_far" => (12, len(&world.belts)),
                             "vs_belt_flat" => (4, len(&world.belts)),
-                            "vs_bay" => (4, len(&world.bays)),
+                            "vs_bay" | "vs_bay_outer" | "vs_bay_emblem" | "vs_bay_bar" | "vs_bay_word" => (4, len(&world.bays)),
                             "vs_light" => (4, world.lights.1),
                             "vs_smoke" => (4, world.puffs.1),
                             "vs_crowd" => (4, world.crowd.1),

@@ -48,7 +48,7 @@ const TICKS: usize = 60 * 60;
 /// When the plan stands up.
 const TILT: f64 = 26.0;
 /// The most rectangles worth drawing one by one.
-const FEW: usize = 256;
+const FEW: usize = 64;
 /// The most agents walking the avenues.
 const ARMY: usize = 9000;
 /// The first rows of the shader's data, before the instances.
@@ -101,6 +101,7 @@ struct Factory {
 }
 
 /// A tile in view, and the pixels a unit takes at its nearest point.
+#[derive(Clone, Copy)]
 struct Seen {
     tile: usize,
     scale: f64,
@@ -367,6 +368,25 @@ impl Factory {
             Some(world) if (16.25..=53.7).contains(&t) => tiles_seen(&c, height, &world.tiles),
             _ => Vec::new(),
         };
+        // Layers whose draw order does not affect visibility sort by tile so
+        // adjacent tiles coalesce into fewer Vulkan draw calls.
+        let mut seen_tile = seen.clone();
+        seen_tile.sort_unstable_by_key(|s| s.tile);
+        // Boxes keep coarse front-to-back distance bands for early-Z while
+        // still merging adjacent tiles inside each band.
+        let mut seen_box = seen.clone();
+        seen_box.sort_unstable_by_key(|s| {
+            let band = if s.scale >= 40.0 {
+                0u8
+            } else if s.scale >= 20.0 {
+                1u8
+            } else if s.scale >= 10.0 {
+                2u8
+            } else {
+                3u8
+            };
+            (band, s.tile)
+        });
         let (any, inf) = (0.0..f64::INFINITY, f64::INFINITY);
         let of = |world: Option<&World>, f: fn(&World) -> (u32, u32)| world.map_or(0, |w| f(w).1);
 
@@ -375,7 +395,7 @@ impl Factory {
         let mut near = 0;
         if hardware {
             let n = of(self.show.world.as_ref(), |w| w.wheels);
-            self.put("vs_ring", "fs_gear", 0, n * 1008, Opaque);
+            self.put("vs_ring", "fs_ring", 0, n * 1008, Opaque);
             if carrier {
                 self.here(Of::Courier);
                 let parts = courier_parts();
@@ -383,54 +403,66 @@ impl Factory {
                 self.data.extend(parts);
                 self.put("vs_courier", "fs_courier", 0, n * 24, Opaque);
             }
-            self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4, ["vs_box", "fs_box"], 12, Opaque);
-            self.tiles(|w| &w.cargo, &seen, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
-            self.tiles(|w| &w.drums, &seen, any.clone(), 28.0 * q, ["vs_drum", "fs_gear"], 72, Opaque);
-            self.tiles(|w| &w.arms, &seen, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
-            self.tiles(|w| &w.locals, &seen, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
+            self.tiles(|w| &w.boxes, &seen_box, any.clone(), 3.4, ["vs_box", "fs_box"], 12, Opaque);
+            self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
+            self.tiles(|w| &w.drums, &seen_tile, any.clone(), 28.0 * q, ["vs_drum", "fs_drum"], 72, Opaque);
+            self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
+            self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
             if t >= 26.6 {
                 self.here(Of::Near);
                 near = self.travellers(t, &c, height, body);
             }
             self.put("vs_traveller", "fs_agent", 0, near * 60, Opaque);
         }
-        let draw_bays = |this: &mut Factory, seen: &[Seen]| {
+        let draw_bays = |this: &mut Factory, seen_tile: &[Seen]| {
             if !(16.25..59.12).contains(&t) {
                 return;
             }
-            let fragment = if t < 51.25 {
+            if t >= 54.95 {
+                let n = this.show.world.as_ref().map_or(0, |w| w.bays.sizes.len() as u32);
+                if t < 56.45 {
+                    this.put("vs_bay_outer", "fs_mark_outer", 0, n * 4, Opaque);
+                }
+                this.put("vs_bay_emblem", "fs_mark_emblem", 0, n * 4, Opaque);
+                this.put("vs_bay_bar", "fs_mark_bar", 0, n * 4, Opaque);
+                this.put("vs_bay_word", "fs_mark_word", 0, n * 4, Opaque);
+                return;
+            }
+            let fragment = if plan {
+                if t < 22.0 { "fs_plan_bay_build" } else { "fs_plan_bay" }
+            } else if t < 51.25 {
                 "fs_bay"
-            } else if t < 57.42 {
-                if t < 55.2 { "fs_seal" } else { "fs_mark" }
             } else {
-                "fs_shutter"
+                "fs_seal"
             };
-            if seen.is_empty() {
+            if seen_tile.is_empty() {
                 let n = this.show.world.as_ref().map_or(0, |w| w.bays.sizes.len() as u32);
                 this.put("vs_bay", fragment, 0, n * 4, Opaque);
             } else {
-                this.tiles(|w| &w.bays, seen, any.clone(), 0.0, ["vs_bay", fragment], 4, Opaque);
+                this.tiles(|w| &w.bays, seen_tile, any.clone(), 0.0, ["vs_bay", fragment], 4, Opaque);
             }
         };
         // Flat plan draws bays under belts in painter's order so no depth buffer is needed.
         if plan {
-            draw_bays(self, &seen);
+            draw_bays(self, &seen_tile);
         }
         if (16.4..53.6).contains(&t) {
             let [low, near] = if plan { [inf; 2] } else { [14.0 * q, 48.0 * q] };
-            self.tiles(|w| &w.belts, &seen, near..inf, 0.0, ["vs_belt", "fs_belt"], 12, Opaque);
-            self.tiles(|w| &w.belts, &seen, low..near, 0.0, ["vs_belt_far", "fs_belt"], 12, Opaque);
-            self.tiles(|w| &w.belts, &seen, 0.0..low, 0.0, ["vs_belt_flat", "fs_belt"], 4, Opaque);
+            let belt_fs = if plan { "fs_plan_belt" } else { "fs_belt" };
+            let belt_seen = if plan { &seen_tile } else { &seen };
+            self.tiles(|w| &w.belts, belt_seen, near..inf, 0.0, ["vs_belt", belt_fs], 12, Opaque);
+            self.tiles(|w| &w.belts, belt_seen, low..near, 0.0, ["vs_belt_far", belt_fs], 12, Opaque);
+            self.tiles(|w| &w.belts, belt_seen, 0.0..low, 0.0, ["vs_belt_flat", belt_fs], 4, Opaque);
         }
         if !plan {
-            draw_bays(self, &seen);
+            draw_bays(self, &seen_tile);
         }
         // (From above, and round the mark, there is only the ground.)
         if t > 26.25 && t < 54.6 {
             self.put_mode("vs_sky", "fs_sky", 0, 3, Opaque, false);
         }
         if hardware {
-            self.tiles(|w| &w.cards, &seen, any.clone(), 8.0 * q, ["vs_card", "fs_gear"], 4, Opaque);
+            self.tiles(|w| &w.cards, &seen_tile, any.clone(), 8.0 * q, ["vs_card", "fs_card"], 4, Opaque);
         }
         self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
         if t > 28.0 && t < 51.4 {
@@ -459,7 +491,7 @@ impl Factory {
                 self.put("vs_light", "fs_light", 0, n * 4, Additive);
             }
             if t > 21.3 && t < 53.7 {
-                self.tiles(|w| &w.locals, &seen, any, 0.0, ["vs_glow_local", "fs_glow"], 4, Additive);
+                self.tiles(|w| &w.locals, &seen_tile, any, 0.0, ["vs_glow_local", "fs_glow"], 4, Additive);
                 let n = of(self.show.world.as_ref(), |w| w.travellers);
                 self.put("vs_glow", "fs_glow", 0, n * 4, Additive);
             }
@@ -551,10 +583,10 @@ impl Module for Factory {
     }
 
     fn rests(&self) -> f64 {
-        // The mark holds until its shutters fold, and the last square until
-        // it is the first line. The rest moves sixty times a second, on
-        // faster displays too.
-        for (from, to) in [(56.46, 57.41), (59.21, LOOP + 0.35)] {
+        // The opening holds briefly between beats, the mark holds until its
+        // shutters fold, and the last square holds until it becomes the first
+        // line. The rest moves sixty times a second, on faster displays too.
+        for (from, to) in [(1.33, 1.63), (6.74, 6.99), (56.46, 57.41), (59.21, LOOP + 0.35)] {
             if (from..to).contains(&self.time) {
                 return to - self.time;
             }

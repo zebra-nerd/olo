@@ -395,77 +395,89 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
         return gear(r0, f32(q * 2u), vec3f(vx, vy, 1.0), 0.0);
     }
     let c = corner(ci) * 0.5 + 0.5;
-    return gear(r0, f32(q - 6u), vec3f(c.x, 1.0, c.y), 1.0);
+    var out = gear(r0, f32(q - 6u), vec3f(c.x, 1.0, c.y), 1.0);
+    let g1 = b_kept[r0 + 1u];
+    let mid = (f32(q - 6u) + 0.5) * TAU / g1.x + g1.y + g1.z * now();
+    out.axle = vec3f(cos(mid), 0.0, sin(mid));
+    return out;
 }
 @vertex fn vs_card(@builtin(vertex_index) id: u32) -> Gear {
     return gear(base(3u) + (id >> 2u) * 4u, 0.0, vec3f(corner(id & 3u), 1.0), 2.0);
 }
-@fragment fn fs_gear(v: Gear) -> @location(0) vec4f {
-    let t = now();
+@fragment fn fs_drum(v: Gear) -> @location(0) vec4f {
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    if v.p.y < -0.01 { discard; }
+    let top = v.part < 0.5;
+    let s = v.g.x;
+    var c: vec3f;
+    if s < 0.35 { c = steel(); } else if s < 0.6 { c = mix(steel(), white(), 0.5); } else if s < 0.85 { c = white() * 0.85; } else { c = blue(); }
+    var shine = 0.95;
+    if !top {
+        var n = v.axle;
+        if dot(n, eye() - v.p) < 0.0 { n = -n; }
+        shine = (0.28 + 0.5 * saturate(dot(n, normalize(vec3f(0.75, 0.35, 0.5))))) * mix(0.6, 1.0, saturate(v.p.y / 3.0)) * (1.0 - 0.22 * step(0.93, fract(v.p.y * 1.1)));
+    }
+    var col = c * shine;
+    if top {
+        col = mix(col, col * 0.55, smoothstep(0.86, 0.86 + f * 2.0, r) * 0.8);
+    }
+    return solid(haze(col, v.p), v.at);
+}
+@fragment fn fs_card(v: Gear) -> @location(0) vec4f {
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    if v.p.y < -0.01 { discard; }
+    let m = 2.0 / v.g.w;
+    if r > 1.0 + 0.5 * m || r < v.g.y { discard; }
+    let a = atan2(v.l.y, v.l.x) / TAU;
+    let q = fract(a * v.g.w);
+    let rim = 1.0 - 0.62 * m + 1.12 * m * saturate(min(q, 0.5 - q) / 0.13);
+    if saturate((rim - r) / f + 0.5) * saturate((r - v.g.y) / f + 0.5) < 0.5 { discard; }
+    if v.g.y < 0.5 && r > 0.3 && r < 0.72 {
+        let big = v.g.w > 13.0;
+        let spokes = select(5.0, 6.0, big);
+        let b = abs(fract(a * spokes) - 0.5) / spokes * TAU * r;
+        if big { if b < 0.5 * TAU / spokes * r - 0.075 { discard; } }
+        else if length(vec2f(b, r - 0.52)) < 0.15 { discard; }
+    }
+    let s = v.g.x;
+    var c: vec3f;
+    if s < 0.43 { c = mix(steel(), white(), 0.48); } else if s < 0.53 { c = freight() * 0.88; } else if s < 0.81 { c = blue(); } else { c = steel() * 1.2; }
+    var col = c * (lamp(v.axle) * 0.25 + 0.72);
+    let dim = max(1.0 - smoothstep(f, f * 2.5, abs(r - 0.8)), step(r, 0.24) * step(0.2, 1.0 - v.g.y));
+    col = mix(col, col * 0.55, dim * 0.8);
+    return solid(haze(col, v.p), v.at);
+}
+@fragment fn fs_ring(v: Gear) -> @location(0) vec4f {
     let r = length(v.l);
     let f = max(fwidth(r), 1e-5);
     let slope = cross(dpdx(v.p), dpdy(v.p));
     if v.p.y < -0.01 { discard; }
-    let top = v.part < 0.5 || v.part > 1.5;
-    let drum = v.g.z == 0.0;
-    let s = v.g.x;
-    let a = atan2(v.l.y, v.l.x) / TAU;
+    let top = v.part < 0.5;
     var n = v.axle;
-    if v.part > 1.5 {
-        let m = 2.0 / v.g.w;
-        let q = fract(a * v.g.w);
-        let rim = 1.0 - 0.62 * m + 1.12 * m * saturate(min(q, 0.5 - q) / 0.13);
-        if saturate((rim - r) / f + 0.5) * saturate((r - v.g.y) / f + 0.5) < 0.5 { discard; }
-    }
-    if top && !drum && v.g.y < 0.5 {
-        let big = v.g.w > 13.0;
-        let q = select(5.0, 6.0, big);
-        let b = abs(fract(a * q) - 0.5) / q * TAU * r;
-        if r > 0.3 && r < 0.72 {
-            if big { if b < 0.5 * TAU / q * r - 0.075 { discard; } }
-            else if length(vec2f(b, r - 0.52)) < 0.15 { discard; }
-        }
-    }
-    var c: vec3f;
-    if drum {
-        if s < 0.35 { c = steel(); } else if s < 0.6 { c = mix(steel(), white(), 0.5); } else if s < 0.85 { c = white() * 0.85; } else { c = blue(); }
-    } else {
-        if s < 0.43 { c = mix(steel(), white(), 0.48); } else if s < 0.53 { c = freight() * 0.88; } else if s < 0.81 { c = blue(); } else { c = steel() * 1.2; }
-    }
     if !top {
         n = normalize(slope);
         if dot(n, eye() - v.p) < 0.0 { n = -n; }
     }
-    var shine: f32;
-    if top { shine = lamp(v.axle) * 0.25 + 0.72; } else { shine = 0.28 + 0.5 * saturate(dot(n, normalize(vec3f(0.75, 0.35, 0.5)))); }
-    if drum {
-        if top { shine = 0.95; } else { shine *= mix(0.6, 1.0, saturate(v.p.y / 3.0)) * (1.0 - 0.22 * step(0.93, fract(v.p.y * 1.1))); }
-    }
-    var col = c * shine;
+    // Blue enamel. Running lights, machined lips, a broken gauge and
+    // countersunk bolts turn with the ring.
+    let metal = mix(plate(), edge(), saturate(n.y * 0.6 + 0.32 + n.x * 0.3));
+    var col = metal * 0.68;
     if top {
-        var dim = smoothstep(0.86, 0.86 + f * 2.0, r);
-        if !drum { dim = max(1.0 - smoothstep(f, f * 2.5, abs(r - 0.8)), step(r, 0.24) * step(0.2, 1.0 - v.g.y)); }
-        col = mix(col, col * 0.55, dim * 0.8);
-    }
-    if v.g.y > 0.7 {
-        // Blue enamel. Running lights, machined lips, a broken gauge and
-        // countersunk bolts turn with the ring.
-        let metal = mix(plate(), edge(), saturate(n.y * 0.6 + 0.32 + n.x * 0.3));
-        col = metal * 0.68;
-        if top {
-            let z = abs(fract(a * 112.0) - 0.5);
-            col = mix(blue() * 0.47, blue() * 1.38, saturate((v.p.y - 1.0) / 12.0));
-            col += vec3f(0.54, 0.70, 1.0) * pow(saturate(0.5 + 0.5 * cos(a * 12.566 + t * 0.43)), 6.0) * 0.43;
-            col = mix(col, plate(), line(abs(r - 0.906) - 0.016, f));
-            col = mix(col, metal * 0.76, line(abs(r - 0.77) - 0.011, f));
-            col += edge() * line(abs(r - 0.79) - 0.004, f);
-            col += white() * line(abs(r - 0.738) - 0.007, f) * 1.45;
-            col += white() * line(abs(r - 0.906) - 0.005, f) * step(z, 0.24);
-            let bolt = length(vec2f(abs(fract(a * 28.0 + 0.25) - 0.5) * 0.188, r - 0.841));
-            col = mix(col, edge(), line(bolt - 0.014, f));
-            col = mix(col, plate(), line(bolt - 0.011, f));
-            col += white() * 0.65 * line(bolt - 0.006, f);
-        }
+        let a = atan2(v.l.y, v.l.x) / TAU;
+        let z = abs(fract(a * 112.0) - 0.5);
+        col = mix(blue() * 0.47, blue() * 1.38, saturate((v.p.y - 1.0) / 12.0));
+        col += vec3f(0.54, 0.70, 1.0) * pow(saturate(0.5 + 0.5 * cos(a * 12.566 + now() * 0.43)), 6.0) * 0.43;
+        col = mix(col, plate(), line(abs(r - 0.906) - 0.016, f));
+        col = mix(col, metal * 0.76, line(abs(r - 0.77) - 0.011, f));
+        col += edge() * line(abs(r - 0.79) - 0.004, f);
+        col += white() * line(abs(r - 0.738) - 0.007, f) * 1.45;
+        col += white() * line(abs(r - 0.906) - 0.005, f) * step(z, 0.24);
+        let bolt = length(vec2f(abs(fract(a * 28.0 + 0.25) - 0.5) * 0.188, r - 0.841));
+        col = mix(col, edge(), line(bolt - 0.014, f));
+        col = mix(col, plate(), line(bolt - 0.011, f));
+        col += white() * 0.65 * line(bolt - 0.006, f);
     }
     return solid(haze(col, v.p), v.at);
 }
@@ -535,6 +547,13 @@ fn belt(r: u32, id: u32, far: f32) -> Belt {
         c = mix(mix(plate(), mix(steel(), white(), k), 0.85), c, smoothstep(26.0, 26.5, t));
     }
     return solid(haze(c, v.p), v.at);
+}
+// Flat plan belts have no 3D lighting, no lanes, and fixed 93% ground haze.
+@fragment fn fs_plan_belt(v: Belt) -> @location(0) vec4f {
+    let f = max(fwidth(v.q.y), 1e-5);
+    let k = step(fmod(floor((v.q.y - min(now(), 24.4) * v.a.y) / f), max(4.0, round(0.86 / f))), max(1.0, round(0.28 / f)));
+    let c = mix(plate(), mix(steel(), white(), k), 0.85);
+    return vec4f(mix(c, ground(), 0.93), 1.0);
 }
 
 struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1) @interpolate(flat) c: vec3f }
@@ -1010,9 +1029,50 @@ fn shutter(at: vec4f, p: vec2f) -> vec4f {
     let wake = smoothstep(16.75, 19.55, t);
     // A finished machine steps back, so the builders are what you see.
     v.mood = vec4f(wake, 0.56 * smoothstep(0.5, 1.7, v.b.z) * wake * (1.0 - smoothstep(26.1, 27.0, t)), 0.85 * (1.0 - smoothstep(0.0, 0.45, v.b.z - 0.2)), smoothstep(16.3, 17.4, t));
-    v.at = shutter(snap(clip(vec3f(v.world.x, y, v.world.y))), c);
+    v.at = snap(clip(vec3f(v.world.x, y, v.world.y)));
     return v;
 }
+// Mark and shutter bays split by region so each fragment shader only runs
+// on bays that can touch its shape.
+fn bay_mark(id: u32, region: u32) -> Bay {
+    var v: Bay;
+    v.at = GONE;
+    let i = base(11u) + (id >> 2u) * 3u;
+    let plot = b_kept[i];
+    let x0 = plot.x - plot.z;
+    let x1 = plot.x + plot.z;
+    let y0 = plot.y - plot.z;
+    let y1 = plot.y + plot.z;
+    let is_emblem = x0 < -18.0 && x1 > -130.0 && y0 < 54.0 && y1 > -54.0;
+    let is_bar = x0 < 2.0 && x1 > -3.0 && y0 < 46.0 && y1 > -46.0;
+    let is_word = x0 < 131.0 && x1 > 16.5 && y0 < 27.0 && y1 > -27.0;
+    if region == 0u {
+        if is_emblem || is_bar || is_word { return v; }
+        let hit = now() - 54.95;
+        if abs(length(plot.xy) - 118.0 * hit) - plot.z * 1.415 > 90.0 { return v; }
+    } else if region == 1u {
+        if !is_emblem { return v; }
+    } else if region == 2u {
+        if !is_bar { return v; }
+    } else if !is_word {
+        return v;
+    }
+    let data = b_kept[i + 2u];
+    let t = now();
+    let c = plot.xy;
+    let half = plot.zz;
+    v.l = corner(id & 3u) * half;
+    v.world = c + v.l;
+    let y = (0.012 + (0.34 + data.w)) * (1.0 - smoothstep(53.66, 54.98, t));
+    v.a = vec4f(data.xyz, 1.0);
+    v.b = vec3f(half, t - plot.w);
+    v.at = shutter(clip(vec3f(v.world.x, y, v.world.y)), c);
+    return v;
+}
+@vertex fn vs_bay_outer(@builtin(vertex_index) id: u32) -> Bay { return bay_mark(id, 0u); }
+@vertex fn vs_bay_emblem(@builtin(vertex_index) id: u32) -> Bay { return bay_mark(id, 1u); }
+@vertex fn vs_bay_bar(@builtin(vertex_index) id: u32) -> Bay { return bay_mark(id, 2u); }
+@vertex fn vs_bay_word(@builtin(vertex_index) id: u32) -> Bay { return bay_mark(id, 3u); }
 // What passes over the plan once its machines are made.
 fn waves(under: vec3f, far: f32, r: f32) -> vec3f {
     let t = now();
@@ -1029,18 +1089,15 @@ fn waves(under: vec3f, far: f32, r: f32) -> vec3f {
     c += pulse * (blue() * 0.56 * exp(-far * 0.26) + edge() * 0.44 * step(far, 4.0) * step(0.67, r));
     return c;
 }
-fn print_bay(v: Bay, density: vec2f) -> vec3f {
+fn print_bay_core(v: Bay, density: vec2f, p: vec2f, r: f32) -> vec3f {
     let t = now();
     let k = v.a.x;
     let seed = v.a.y;
     let half = v.b.xy;
     let size = half * 2.0 / density;
-    let p = v.l / half;
     let s = (half - abs(v.l)) / density;
     let ed = min(s.x, s.y);
-    let r = max(abs(p.x), abs(p.y));
     let front = p.y * 0.5 + 0.5;
-    if front > v.a.w { return ground(); }
     let clock = min(t, 24.4);
     let ink = mix(steel(), white(), 0.45);
     let paint = v.paint;
@@ -1076,6 +1133,14 @@ fn print_bay(v: Bay, density: vec2f) -> vec3f {
     }
     c = mix(mix(c, ground(), v.mood.y), blue(), v.mood.z);
     if v.a.w < 1.0 && abs(front - v.a.w) * size.y < 2.0 { c = white(); }
+    return c;
+}
+fn print_bay(v: Bay, density: vec2f) -> vec3f {
+    let p = v.l / v.b.xy;
+    if p.y * 0.5 + 0.5 > v.a.w { return ground(); }
+    let r = max(abs(p.x), abs(p.y));
+    var c = print_bay_core(v, density, p, r);
+    let t = now();
     let far = length(v.world);
     // One last ripple. The outside falls silent first, leaving only the
     // launch cell powered.
@@ -1083,6 +1148,21 @@ fn print_bay(v: Bay, density: vec2f) -> vec3f {
     var fog = 0.0;
     if t > 28.0 && t < 51.25 { fog = haziness(vec3f(v.world.x, 0.0, v.world.y)) * smoothstep(28.0, 30.0, t) * (1.0 - smoothstep(50.0, 51.25, t)); }
     return mix(mix(ground(), c, v.mood.w), mix(ground(), sky(), 0.42), fog);
+}
+@fragment fn fs_plan_bay_build(v: Bay) -> @location(0) vec4f {
+    let density = max(fwidth(v.l), vec2f(1e-5));
+    let p = v.l / v.b.xy;
+    if p.y * 0.5 + 0.5 > v.a.w { return vec4f(ground(), 1.0); }
+    let r = max(abs(p.x), abs(p.y));
+    return vec4f(mix(ground(), print_bay_core(v, density, p, r), v.mood.w), 1.0);
+}
+@fragment fn fs_plan_bay(v: Bay) -> @location(0) vec4f {
+    let density = max(fwidth(v.l), vec2f(1e-5));
+    let p = v.l / v.b.xy;
+    if p.y * 0.5 + 0.5 > v.a.w { return vec4f(ground(), 1.0); }
+    let r = max(abs(p.x), abs(p.y));
+    let c = waves(print_bay_core(v, density, p, r), length(v.world), r);
+    return vec4f(mix(ground(), c, v.mood.w), 1.0);
 }
 @fragment fn fs_bay(v: Bay) -> @location(0) vec4f {
     return solid(print_bay(v, max(fwidth(v.l), vec2f(1e-5))), v.at);
@@ -1159,21 +1239,21 @@ fn word(p: vec2f) -> f32 {
     var q = (p - vec2f(18.5, 0.0)) * vec2f(15.875, -15.875) + vec2f(0.0, 366.0);
     if q.x < 830.0 {
         q -= vec2f(394.0, 366.0);
+        if abs(q.x) > 410.0 || abs(q.y) > 402.0 { return 10.0; }
         let t = fmod(atan2(q.x, -q.y) + TAU, TAU);
         return max(contour0(q, t), -contour1(q, t)) / 16.0;
     }
     if q.x < 1088.0 { return max(abs(q.x - 961.0) - 91.0, abs(q.y - 365.0) - 365.0) / 16.0; }
     q -= vec2f(1431.0, 276.0);
+    if abs(q.x) > 323.0 || abs(q.y) > 312.0 { return 10.0; }
     let t = fmod(atan2(q.x, -q.y) + TAU, TAU);
     return max(contour2(q, t), -contour3(q, t)) / 16.0;
 }
-// The roofs of the factory become the mark. `w`: whether there is anything
-// here once the shutters fold.
-fn seal(v: Bay, density: vec2f, wide: vec2f) -> vec4f {
+// The roofs of the factory become the mark (during 51.25..54.95).
+@fragment fn fs_seal(v: Bay) -> @location(0) vec4f {
     let t = now();
-    var under = ground();
-    if t < 54.95 { under = print_bay(v, density); }
-    let f = max(0.001, length(wide) * 0.7071);
+    let under = print_bay(v, max(fwidth(v.l), vec2f(1e-5)));
+    let f = max(0.001, length(fwidth(v.world)) * 0.7071);
     let p = v.world;
     let far = length(p);
     let seed = v.a.y;
@@ -1183,64 +1263,89 @@ fn seal(v: Bay, density: vec2f, wide: vec2f) -> vec4f {
     let weld = smoothstep(53.73, 55.13, t);
     var c = ground() + (under - ground()) * mix(1.0, 2.7, smoothstep(51.25, 52.26, t));
     c = mix(c, INK, smoothstep(52.28, 54.64, t - 0.45 * v.a.z + 0.003 * far));
-    // The mark lands: one blue wave runs out over the edges of the roofs.
-    let hit = t - 54.95;
-    var wave = 0.0;
-    if hit >= 0.0 && hit < 1.5 { wave = exp(-abs(far - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit)); }
-    let s = (v.b.xy - abs(v.l)) / f;
-    c += blue() * wave * (0.13 + 0.95 * step(min(s.x, s.y), 1.6));
     let z = mix(p - v.l, p, smoothstep(53.36, 54.93, t));
-    if abs(z.y) > 56.0 || abs(z.x) > 135.0 { return vec4f(c, 0.0); }
-    var d: f32;
+    if abs(z.y) > 56.0 || abs(z.x) > 135.0 { return solid(c, v.at); }
+    var d = 10.0;
     var paint = PAPER;
     if p.x < -12.0 {
         let q = svg(z);
-        let e = rings(q);
-        d = max(max(e.y, -e.z + 0.35), e.x) * 1.87;
-        paint = enamel(q, f / 1.87);
+        if abs(q.x - 29.7) < 33.0 && abs(q.y - 32.7) < 26.0 {
+            let e = rings(q);
+            d = max(max(e.y, -e.z + 0.35), e.x) * 1.87;
+            if d < f { paint = enamel(q, f / 1.87); }
+        }
     } else if p.x < 11.0 {
         d = max(abs(p.x + 0.5) - 0.5, abs(p.y) - 44.25);
         paint = vec3f(161.0, 167.0, 179.0) / 255.0;
-    } else { d = word(z); }
+    } else if z.x > 17.5 && z.x < 130.0 && abs(z.y) < 26.0 {
+        d = word(z);
+    }
     let value = line(d, f);
     c = mix(c, mix(under * 1.6 + paint * (0.26 + 0.46 * v.a.z), paint, weld), power * value);
     c += paint * value * (1.0 - weld) * 0.22 * exp(-abs(t - 53.7 - p.x * 0.006 - seed * 0.38) * 7.0);
-    c = mix(c, PAPER, value * smoothstep(57.6, 58.58, t));
-    return vec4f(c, step(0.05, value));
+    return solid(c, v.at);
 }
-@fragment fn fs_seal(v: Bay) -> @location(0) vec4f {
-    return solid(seal(v, max(fwidth(v.l), vec2f(1e-5)), fwidth(v.world)).xyz, v.at);
-}
-// The mark once its panels are welded: the same picture, with all that is
-// over left out.
-@fragment fn fs_mark(v: Bay) -> @location(0) vec4f {
+// The mark from 54.95 onward: outer bays only carry the blue wave, and
+// each part of the logo runs only on the bays that can touch it.
+@fragment fn fs_mark_outer(v: Bay) -> @location(0) vec4f {
     let p = v.world;
     let f = max(0.001, length(fwidth(p)) * 0.7071);
-    var c = INK;
     let hit = now() - 54.95;
+    let wave = exp(-abs(length(p) - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit));
+    let s = (v.b.xy - abs(v.l)) / f;
+    return vec4f(INK + blue() * wave * (0.13 + 0.95 * step(min(s.x, s.y), 1.6)), 1.0);
+}
+fn mark_finish(v: Bay, d: f32, paint: vec3f, f: f32) -> vec4f {
+    let t = now();
+    let value = line(d, f);
+    if t >= 57.42 {
+        if value < 0.05 { discard; }
+        let c = mix(INK, paint, value);
+        return vec4f(mix(c, PAPER, value * smoothstep(57.6, 58.58, t)), 1.0);
+    }
+    var c = INK;
+    let hit = t - 54.95;
     if hit < 1.5 {
-        let wave = exp(-abs(length(p) - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit));
+        let wave = exp(-abs(length(v.world) - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit));
         let s = (v.b.xy - abs(v.l)) / f;
         c += blue() * wave * (0.13 + 0.95 * step(min(s.x, s.y), 1.6));
     }
-    if abs(p.y) > 56.0 || abs(p.x) > 135.0 { return vec4f(c, 1.0); }
-    var d: f32;
-    var paint = PAPER;
-    if p.x < -12.0 {
-        let q = svg(p);
-        let e = rings(q);
-        d = max(max(e.y, -e.z + 0.35), e.x) * 1.87;
-        if d < f { paint = enamel(q, f / 1.87); }
-    } else if p.x < 11.0 {
-        d = max(abs(p.x + 0.5) - 0.5, abs(p.y) - 44.25);
-        paint = vec3f(161.0, 167.0, 179.0) / 255.0;
-    } else { d = word(p); }
-    return vec4f(mix(c, paint, line(d, f)), 1.0);
+    if t < 55.2 {
+        let weld = smoothstep(53.73, 55.13, t);
+        c = mix(c, mix(INK * 1.6 + paint * (0.26 + 0.46 * v.a.z), paint, weld), value);
+        c += paint * value * (1.0 - weld) * 0.22 * exp(-abs(t - 53.7 - v.world.x * 0.006 - v.a.y * 0.38) * 7.0);
+    } else {
+        c = mix(c, paint, value);
+    }
+    return vec4f(c, 1.0);
 }
-@fragment fn fs_shutter(v: Bay) -> @location(0) vec4f {
-    let c = seal(v, max(fwidth(v.l), vec2f(1e-5)), fwidth(v.world));
-    if c.w == 0.0 { discard; }
-    return vec4f(c.xyz, 1.0);
+@fragment fn fs_mark_emblem(v: Bay) -> @location(0) vec4f {
+    let p = v.world;
+    let f = max(0.001, length(fwidth(p)) * 0.7071);
+    var d = 10.0;
+    var paint = PAPER;
+    if p.x < -12.0 && p.x > -135.0 && abs(p.y) < 56.0 {
+        let q = svg(p);
+        if abs(q.x - 29.7) < 33.0 && abs(q.y - 32.7) < 26.0 {
+            let e = rings(q);
+            d = max(max(e.y, -e.z + 0.35), e.x) * 1.87;
+            if d < f { paint = enamel(q, f / 1.87); }
+        }
+    }
+    return mark_finish(v, d, paint, f);
+}
+@fragment fn fs_mark_bar(v: Bay) -> @location(0) vec4f {
+    let p = v.world;
+    let f = max(0.001, length(fwidth(p)) * 0.7071);
+    let d = max(abs(p.x + 0.5) - 0.5, abs(p.y) - 44.25);
+    return mark_finish(v, d, vec3f(161.0, 167.0, 179.0) / 255.0, f);
+}
+@fragment fn fs_mark_word(v: Bay) -> @location(0) vec4f {
+    let p = v.world;
+    let f = max(0.001, length(fwidth(p)) * 0.7071);
+    var d = 10.0;
+    if p.x > 17.5 && p.x < 130.0 && abs(p.y) < 26.0 { d = word(p); }
+    return mark_finish(v, d, PAPER, f);
 }
 // The gold of the mark is a crowd.
 struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location(1) @interpolate(flat) a: vec3f }
