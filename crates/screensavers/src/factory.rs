@@ -25,6 +25,7 @@ enum Mode {
     Economic,
     Normal,
     Ultra,
+    Wire,
 }
 
 impl Mode {
@@ -32,6 +33,7 @@ impl Mode {
         match get_usize(o, "mode", 1) {
             0 => Mode::Economic,
             2 => Mode::Ultra,
+            3 => Mode::Wire,
             _ => Mode::Normal,
         }
     }
@@ -168,6 +170,7 @@ fn chunk(mode: Mode, t: f64, w: u32, h: u32) -> u32 {
         Mode::Ultra => 1,
         Mode::Normal if flat => 1,
         Mode::Economic if flat => whole(1080.0),
+        Mode::Wire => whole(1080.0),
         _ if t < 26.45 && whole(256.0) > 2 => whole(256.0).div_ceil(2),
         _ => whole(256.0),
     }
@@ -358,7 +361,7 @@ impl Factory {
     /// The second to draw. A step of a sixtieth would show in Economic's
     /// longer frames: one of them would last two and the next one none.
     fn now(&self) -> f64 {
-        if self.mode == Mode::Economic { self.time.min(LOOP - 1e-6) } else { self.tick as f64 / 60.0 }
+        if matches!(self.mode, Mode::Economic | Mode::Wire) { self.time.min(LOOP - 1e-6) } else { self.tick as f64 / 60.0 }
     }
 
     /// The opening's rectangles on a picture of this size.
@@ -377,7 +380,8 @@ impl Factory {
     fn frame(&mut self, w: u32, h: u32) -> u32 {
         use ShadeBlend::{Additive, Alpha, Opaque};
         let t = self.now();
-        let eco = self.mode == Mode::Economic;
+        let wire = self.mode == Mode::Wire;
+        let eco = wire || self.mode == Mode::Economic;
         let inked = opening::shows(t) && !(16.25..59.12).contains(&t);
         let mut pixel = chunk(self.mode, t, w, h);
         if inked && pixel > 1 {
@@ -390,11 +394,11 @@ impl Factory {
         }
         let (w, h) = (w.div_ceil(pixel), h.div_ceil(pixel));
         let in_3d = (TILT..54.95).contains(&t);
-        let art = self.mode != Mode::Ultra && in_3d;
+        let art = !wire && self.mode != Mode::Ultra && in_3d;
         // What is worth drawing is a matter of the picture's own rows, not
         // of the display's: 4K shows the same ones, larger.
         let q = if in_3d {
-            if eco { 0.42 } else { 0.325 * (h as f64 / ROWS).round().max(1.0) }
+            if wire { 1.9 } else if eco { 0.42 } else { 0.325 * (h as f64 / ROWS).round().max(1.0) }
         } else {
             1.0
         };
@@ -451,7 +455,7 @@ impl Factory {
         let mut near = 0;
         if hardware {
             let n = of(self.show.world.as_ref(), |w| w.wheels);
-            self.put("vs_ring", "fs_ring", 0, n * 1008, Opaque);
+            self.put("vs_ring", if wire { "fs_ring_wire" } else { "fs_ring" }, 0, n * 1008, Opaque);
             if carrier {
                 self.here(Of::Courier);
                 let parts = courier_parts();
@@ -460,13 +464,13 @@ impl Factory {
                 self.put("vs_courier", "fs_courier", 0, n * 24, Opaque);
             }
             if eco {
-                self.listed(Of::BoxList, |w| &w.boxes, &seen, 4.0, ["vs_box_listed", "fs_box"], 12);
+                self.listed(Of::BoxList, |w| &w.boxes, &seen, if wire { 14.0 } else { 4.0 }, ["vs_box_listed", if wire && t < 51.25 { "fs_box_wire" } else { "fs_box" }], 12);
             } else {
                 self.tiles(|w| &w.boxes, &seen_box, any.clone(), 3.4, ["vs_box", "fs_box"], 12, Opaque);
             }
             self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
             let drum_min = if eco { 42.0 * q } else { 28.0 * q };
-            self.tiles(|w| &w.drums, &seen_tile, any.clone(), drum_min, ["vs_drum", "fs_drum"], 72, Opaque);
+            self.tiles(|w| &w.drums, &seen_tile, any.clone(), drum_min, ["vs_drum", if wire { "fs_drum_wire" } else { "fs_drum" }], 72, Opaque);
             self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
             self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
             if want_near {
@@ -493,7 +497,7 @@ impl Factory {
             let fragment = if plan {
                 if t < 22.0 { "fs_plan_bay_build" } else { "fs_plan_bay" }
             } else if t < 51.25 {
-                "fs_bay"
+                if wire { "fs_bay_wire" } else { "fs_bay" }
             } else {
                 "fs_seal"
             };
@@ -514,7 +518,7 @@ impl Factory {
             } else {
                 [if eco { 26.0 } else { 14.0 } * q, 48.0 * q]
             };
-            let belt_fs = if plan { "fs_plan_belt" } else { "fs_belt" };
+            let belt_fs = if plan { "fs_plan_belt" } else if wire { "fs_belt_wire" } else { "fs_belt" };
             let belt_seen = if plan || eco { &seen_tile } else { &seen };
             self.tiles(|w| &w.belts, belt_seen, near_b..inf, 0.0, ["vs_belt", belt_fs], 12, Opaque);
             self.tiles(|w| &w.belts, belt_seen, low..near_b, 0.0, ["vs_belt_far", belt_fs], 12, Opaque);
@@ -524,18 +528,18 @@ impl Factory {
             draw_bays(self, &seen_tile);
         }
         // (From above, and round the mark, there is only the ground.)
-        if t > 26.25 && t < 54.6 {
+        if !wire && t > 26.25 && t < 54.6 {
             self.put_mode("vs_sky", "fs_sky", 0, 3, Opaque, false);
         }
         if hardware {
             if eco {
-                self.listed(Of::CardList, |w| &w.cards, &seen, 10.0 * q, ["vs_card_listed", "fs_card"], 4);
+                self.listed(Of::CardList, |w| &w.cards, &seen, 10.0 * q, ["vs_card_listed", if wire { "fs_card_wire" } else { "fs_card" }], 4);
             } else {
                 self.tiles(|w| &w.cards, &seen_tile, any.clone(), 8.0 * q, ["vs_card", "fs_card"], 4, Opaque);
             }
         }
         self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
-        if t > 28.0 && t < 51.4 {
+        if !wire && t > 28.0 && t < 51.4 {
             let n = of(self.show.world.as_ref(), |w| w.puffs);
             self.put("vs_smoke", "fs_smoke", 0, n * 4, Alpha);
         }
@@ -560,7 +564,7 @@ impl Factory {
             if t > 30.0 && t < 50.0 {
                 self.put("vs_chips", "fs_chips", 0, 240 * 4, Additive);
             }
-            if t > 29.0 && t < 51.4 {
+            if !wire && t > 29.0 && t < 51.4 {
                 let n = of(self.show.world.as_ref(), |w| w.lights);
                 self.put("vs_light", "fs_light", 0, n * 4, Additive);
             }
@@ -680,7 +684,7 @@ impl Module for Factory {
         }
         // What moves over black shows every step. The rest has enough going
         // on to look right at half the display's frames.
-        if self.mode == Mode::Economic && (11.0..54.95).contains(&self.time) {
+        if matches!(self.mode, Mode::Economic | Mode::Wire) && (11.0..54.95).contains(&self.time) {
             return HALF;
         }
         1.0 / 95.0

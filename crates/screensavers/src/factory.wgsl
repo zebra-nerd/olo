@@ -1409,3 +1409,79 @@ fn crowd_vertex(agent_i: u32, ci: u32, quad_scale: vec2f) -> Gold {
     if !art() { return vec4f(c, a); }
     return vec4f(nearest(c + (bayer(v.at) - 0.5) * 0.05), step(0.5, a));
 }
+
+// ------------------------------------------------------------ lines only (a trial)
+// Faces are the ground's colour, so what is behind them is hidden.
+fn wired(k: f32, c: vec3f, fill: vec3f, p: vec3f) -> vec4f {
+    let t = now();
+    let wash = 1.0 - smoothstep(26.5, 27.65, t - min(length(p.xz), 190.0) * 0.014);
+    let far = saturate(haziness(p) * 1.15);
+    return vec4f(mix(mix(fill, c, saturate(k)), ground(), max(max(far, wash * 0.93), max(mono(), 0.9 * unlit(p.xz)))), 1.0);
+}
+@fragment fn fs_box_wire(v: Panel) -> @location(0) vec4f {
+    let fw = max(fwidth(v.uv), vec2f(1e-5));
+    let e = min(v.uv, v.size - v.uv) / fw;
+    let small = smoothstep(2.0, 16.0, min(v.size.x / fw.x, v.size.y / fw.y));
+    let k = (1.0 - smoothstep(0.5, 1.5, min(e.x, e.y))) * mix(0.16, 1.0, small);
+    let s = v.a.x;
+    var c = steel() * 1.25;
+    if s > 0.94 { c = white(); } else if s > 0.72 { c = blue() * 1.2; } else if s > 0.4 { c = mix(blue(), edge(), 0.45); }
+    var fill = ground();
+    if v.paint > 0.5 && v.paint < 1.5 { c = mix(hot(), core(), 0.5) * 1.2; fill = mix(ground(), hot(), 0.28); }
+    c = mix(c, white(), v.a.z * 0.6);
+    return wired(k, c, fill, v.p);
+}
+@fragment fn fs_card_wire(v: Gear) -> @location(0) vec4f {
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    if v.p.y < -0.01 { discard; }
+    let m = 2.0 / v.g.w;
+    if r > 1.0 + 0.5 * m || r < v.g.y { discard; }
+    let a = atan2(v.l.y, v.l.x) / TAU;
+    let q = fract(a * v.g.w);
+    let rim = 1.0 - 0.62 * m + 1.12 * m * saturate(min(q, 0.5 - q) / 0.13);
+    if r > rim { discard; }
+    var d = min((rim - r) / f, (r - v.g.y) / f);
+    if v.g.y < 0.5 && r > 0.3 && r < 0.72 && v.g.w <= 13.0 {
+        let b = abs(fract(a * 5.0) - 0.5) / 5.0 * TAU * r;
+        let hole = (length(vec2f(b, r - 0.52)) - 0.15) / f;
+        if hole < 0.0 { discard; }
+        d = min(d, hole);
+    }
+    d = min(d, abs(r - 0.22) / f);
+    let s = v.g.x;
+    var c = mix(steel(), white(), 0.5);
+    if s > 0.43 && s < 0.53 { c = freight(); } else if s < 0.81 && s > 0.53 { c = blue() * 1.25; }
+    return wired((1.0 - smoothstep(0.6, 1.6, d)) * mix(0.25, 1.0, 1.0 - smoothstep(0.05, 0.2, f)), c, ground(), v.p);
+}
+@fragment fn fs_ring_wire(v: Gear) -> @location(0) vec4f {
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    if v.p.y < -0.01 { discard; }
+    if v.part >= 0.5 { return wired(0.25, blue(), ground(), v.p); }
+    let k = max(max(line(abs(r - 0.738) - 0.005, f), line(abs(r - 0.906) - 0.003, f)), line(abs(r - 0.97) - 0.002, f));
+    return wired(k, mix(edge(), white(), step(r, 0.76)), mix(ground(), blue(), 0.22), v.p);
+}
+@fragment fn fs_drum_wire(v: Gear) -> @location(0) vec4f {
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    if v.p.y < -0.01 { discard; }
+    var k = 1.0 - smoothstep(0.6, 1.8, (1.0 - r) / f);
+    if v.part >= 0.5 { k = 1.0 - smoothstep(0.08, 0.2, abs(dot(normalize(v.axle.xz), normalize((eye() - v.p).xz)))); }
+    return wired(k, mix(steel(), white(), 0.4), ground(), v.p);
+}
+@fragment fn fs_bay_wire(v: Bay) -> @location(0) vec4f {
+    let e = (v.b.xy - abs(v.l)) / max(fwidth(v.l), vec2f(1e-5));
+    let k = (1.0 - smoothstep(0.5, 1.5, min(e.x, e.y))) * 0.5;
+    return wired(k, blue() * 0.8, ground(), vec3f(v.world.x, 0.0, v.world.y));
+}
+@fragment fn fs_belt_wire(v: Belt) -> @location(0) vec4f {
+    let f = max(fwidth(v.q), vec2f(1e-5));
+    var k = 0.0;
+    if v.n.y > 0.5 {
+        k = 0.6 * (1.0 - smoothstep(0.5, 1.5, (v.a.x - abs(v.q.x)) / f.x));
+        let s = fract((v.q.y - now() * v.a.y) / 1.6) * 1.6;
+        k = max(k, step(s, 0.5) * 0.7 * step(abs(abs(v.q.x) - v.a.x * 0.44), 0.05));
+    }
+    return wired(k, mix(steel(), edge(), 0.4), ground(), v.p);
+}
