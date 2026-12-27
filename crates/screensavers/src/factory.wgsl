@@ -51,7 +51,7 @@ fn base(i: u32) -> u32 { return u32(b_scene[54u + i / 4u][i % 4u]); }
 fn clip(p: vec3f) -> vec4f { return b_scene[0] * p.x + b_scene[1] * p.y + b_scene[2] * p.z + b_scene[3]; }
 fn depth(p: vec3f) -> f32 { return b_scene[0].w * p.x + b_scene[1].w * p.y + b_scene[2].w * p.z + b_scene[3].w; }
 fn corner(i: u32) -> vec2f {
-    return vec2f(select(-1.0, 1.0, i == 1u || i == 2u || i == 4u), select(-1.0, 1.0, i == 2u || i >= 4u));
+    return vec2f(select(-1.0, 1.0, i == 1u || i == 2u), select(-1.0, 1.0, i >= 2u));
 }
 // Whole device pixels while the plan is flat.
 fn snap(q: vec4f) -> vec4f {
@@ -208,8 +208,8 @@ struct Panel {
 @vertex fn vs_box(@builtin(vertex_index) id: u32) -> Panel {
     var v: Panel;
     v.at = GONE;
-    let r = base(0u) + id / 18u * 4u;
-    let j = id % 18u;
+    let r = base(0u) + id / 12u * 4u;
+    let j = id % 12u;
     let a0 = b_kept[r];
     let a1 = b_kept[r + 1u];
     let a2 = b_kept[r + 2u];
@@ -231,11 +231,11 @@ struct Panel {
         top += (a3.y - m) * ease(h - a1.y);
     }
     // The top and the two sides towards the eye.
-    let f = j / 6u;
+    let f = j >> 2u;
     var c: Cube;
-    if f == 0u { c = cube(1u, 1.0, j % 6u); }
-    else if f == 1u { c = cube(0u, select(-1.0, 1.0, eye().x > a0.x), j % 6u); }
-    else { c = cube(2u, select(-1.0, 1.0, eye().z > a0.y), j % 6u); }
+    if f == 0u { c = cube(1u, 1.0, j & 3u); }
+    else if f == 1u { c = cube(0u, select(-1.0, 1.0, eye().x > a0.x), j & 3u); }
+    else { c = cube(2u, select(-1.0, 1.0, eye().z > a0.y), j & 3u); }
     let s = vec3f(a0.z * 2.0, top - lo, a0.w * 2.0);
     let l = (c.at * 0.5 + 0.5) * s;
     v.p = vec3f(a0.x + c.at.x * a0.z, lo + l.y, a0.y + c.at.z * a0.w);
@@ -380,20 +380,25 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
     out.at = clip(out.p);
     return out;
 }
-fn fan(i: u32) -> u32 { return select(i, select(2u, 3u, i == 5u), i >= 4u) * u32(i != 3u); }
 @vertex fn vs_ring(@builtin(vertex_index) id: u32) -> Gear {
-    let j = id % 54u;
+    let j = id % 36u;
     var tooth = TOOTH;
-    return gear(base(1u) + id / 1512u * 4u, f32(id % 1512u / 54u), tooth[j / 6u * 4u + fan(j % 6u)], select(0.0, 1.0, j >= 18u));
+    return gear(base(1u) + id / 1008u * 4u, f32(id % 1008u / 36u), tooth[j], select(0.0, 1.0, j >= 12u));
 }
 @vertex fn vs_drum(@builtin(vertex_index) id: u32) -> Gear {
-    let j = id % 12u;
-    let c = corner(j % 6u) * 0.5 + 0.5;
-    let wall = j >= 6u;
-    return gear(base(2u) + id / 144u * 4u, f32(id % 144u / 12u), select(vec3f(c.x, c.y, 1.0), vec3f(c.x, 1.0, c.y), wall), select(0.0, 1.0, wall));
+    let r0 = base(2u) + id / 72u * 4u;
+    let q = (id % 72u) >> 2u;
+    let ci = id & 3u;
+    if q < 6u {
+        let vx = select(3.0 - f32(ci), 0.0, ci == 0u);
+        let vy = select(1.0, 0.0, ci == 0u);
+        return gear(r0, f32(q * 2u), vec3f(vx, vy, 1.0), 0.0);
+    }
+    let c = corner(ci) * 0.5 + 0.5;
+    return gear(r0, f32(q - 6u), vec3f(c.x, 1.0, c.y), 1.0);
 }
 @vertex fn vs_card(@builtin(vertex_index) id: u32) -> Gear {
-    return gear(base(3u) + id / 6u * 4u, 0.0, vec3f(corner(id % 6u), 1.0), 2.0);
+    return gear(base(3u) + (id >> 2u) * 4u, 0.0, vec3f(corner(id & 3u), 1.0), 2.0);
 }
 @fragment fn fs_gear(v: Gear) -> @location(0) vec4f {
     let t = now();
@@ -488,7 +493,7 @@ fn belt(r: u32, id: u32, far: f32) -> Belt {
     let d = (l0.zw - l0.xy) / len;
     let n = vec2f(-d.y, d.x);
     let e = eye().xz - l0.xy;
-    let c = near_face(id / 6u, vec3f(dot(e, n), eye().y - l1.x, dot(e, d) - len * u * 0.5), id % 6u);
+    let c = near_face(id >> 2u, vec3f(dot(e, n), eye().y - l1.x, dot(e, d) - len * u * 0.5), id & 3u);
     let on = (c.at.z * 0.5 + 0.5) * len * u;
     let q = l0.xy + d * on + n * c.at.x * l1.y;
     v.p = vec3f(q.x, l1.x - select(0.14, 0.0, c.at.y > 0.0), q.y);
@@ -499,9 +504,9 @@ fn belt(r: u32, id: u32, far: f32) -> Belt {
     v.at = snap(clip(v.p));
     return v;
 }
-@vertex fn vs_belt(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 18u * 3u, id % 18u, 0.0); }
-@vertex fn vs_belt_far(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 18u * 3u, id % 18u, 1.0); }
-@vertex fn vs_belt_flat(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 6u * 3u, id % 6u, 1.0); }
+@vertex fn vs_belt(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 12u * 3u, id % 12u, 0.0); }
+@vertex fn vs_belt_far(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 12u * 3u, id % 12u, 1.0); }
+@vertex fn vs_belt_flat(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + (id >> 2u) * 3u, id & 3u, 1.0); }
 @fragment fn fs_belt(v: Belt) -> @location(0) vec4f {
     let t = now();
     let f = max(fwidth(v.q.y), 1e-5);
@@ -537,7 +542,7 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
     var v: Thing;
     v.at = GONE;
     // Its belt, how far along it, its side and what it is.
-    let it = b_kept[base(5u) + id / 18u];
+    let it = b_kept[base(5u) + id / 12u];
     let r = base(4u) + u32(it.x) * 3u;
     let l0 = b_kept[r];
     let l1 = b_kept[r + 1u];
@@ -554,7 +559,7 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
     if it.w < 0.5 { h = vec3f(0.15, 0.05, 0.19); } else if it.w < 1.5 { h = vec3f(0.1); } else if it.w < 2.5 { h = vec3f(0.14, 0.04, 0.14); }
     h *= size;
     let e = eye().xz - at;
-    let c = near_face(id % 18u / 6u, vec3f(dot(e, n), (eye().y - l1.x - h.y) / h.y, dot(e, d)), id % 6u);
+    let c = near_face((id % 12u) >> 2u, vec3f(dot(e, n), (eye().y - l1.x - h.y) / h.y, dot(e, d)), id & 3u);
     let l = c.at * h;
     let q = at + d * l.z + n * l.x;
     v.p = vec3f(q.x, l1.x + h.y + l.y, q.y);
@@ -567,11 +572,11 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
 @vertex fn vs_arm(@builtin(vertex_index) id: u32) -> Thing {
     var v: Thing;
     v.at = GONE;
-    let r = base(6u) + id / 90u * 2u;
+    let r = base(6u) + id / 60u * 2u;
     let r0 = b_kept[r];
     let r1 = b_kept[r + 1u];
-    let j = id % 90u;
-    let part = j / 18u;
+    let j = id % 60u;
+    let part = j / 12u;
     let k = ease((now() - r1.x) * 2.0);
     let w = depth(vec3f(r0.x, 0.2, r0.y));
     if k <= 0.0 || w < near() || focal() / w * px().y * r0.z < 2.0 { return v; }
@@ -600,7 +605,7 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
         }
     }
     let e = eye() - vec3f(r0.x, 0.2, r0.y);
-    let c = near_face(j % 18u / 6u, (vec3f(dot(e.xz, d), e.y, dot(e.xz, vec2f(-d.y, d.x))) / k - q) / h, j % 6u);
+    let c = near_face((j % 12u) >> 2u, (vec3f(dot(e.xz, d), e.y, dot(e.xz, vec2f(-d.y, d.x))) / k - q) / h, j & 3u);
     let l = (q + c.at * h) * k;
     v.p = vec3f(r0.x + d.x * l.x - d.y * l.z, 0.2 + l.y, r0.y + d.y * l.x + d.x * l.z);
     v.c = paint * select(select(0.52, 0.7, c.n.x > 0.5), 1.0, c.n.y > 0.5);
@@ -671,7 +676,7 @@ struct Walker {
 fn walker(a: Agent, j: u32) -> Walker {
     var v: Walker;
     v.at = GONE;
-    let part = j / 18u;
+    let part = j / 12u;
     let t = now();
     let size = alive(a) * a.g1.w;
     let p = place(a, t);
@@ -701,7 +706,7 @@ fn walker(a: Agent, j: u32) -> Walker {
     } else { c = select(vec3f(0.0, 0.68, 0.72), vec3f(0.0, 0.02, 0.0), flies); h = vec3f(0.3); }
     if part < 2u || carries { c.y += abs(step_) * 0.25; }
     let e = eye() - p;
-    let f = near_face(j % 18u / 6u, (vec3f(dot(e.xz, vec2f(d.y, -d.x)), e.y, dot(e.xz, d)) / size - c) / h, j % 6u);
+    let f = near_face((j % 12u) >> 2u, (vec3f(dot(e.xz, vec2f(d.y, -d.x)), e.y, dot(e.xz, d)) / size - c) / h, j & 3u);
     let l = (c + f.at * h) * size;
     v.p = vec3f(p.x + d.y * l.x + d.x * l.z, p.y + l.y, p.z - d.x * l.x + d.y * l.z);
     v.l = f.at;
@@ -710,8 +715,8 @@ fn walker(a: Agent, j: u32) -> Walker {
     v.at = clip(v.p);
     return v;
 }
-@vertex fn vs_local(@builtin(vertex_index) id: u32) -> Walker { return walker(local_(id / 90u), id % 90u); }
-@vertex fn vs_traveller(@builtin(vertex_index) id: u32) -> Walker { return walker(near_one(id / 90u), id % 90u); }
+@vertex fn vs_local(@builtin(vertex_index) id: u32) -> Walker { return walker(local_(id / 60u), id % 60u); }
+@vertex fn vs_traveller(@builtin(vertex_index) id: u32) -> Walker { return walker(near_one(id / 60u), id % 60u); }
 @fragment fn fs_agent(v: Walker) -> @location(0) vec4f {
     let part = v.a.x;
     var shine = select(0.78, 0.94, v.n.z > 0.5);
@@ -730,9 +735,9 @@ struct Shade { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1)
 @vertex fn vs_shadow(@builtin(vertex_index) id: u32) -> Shade {
     var v: Shade;
     v.at = GONE;
-    let a = near_one(id / 6u);
+    let a = near_one(id >> 2u);
     if a.g2.x > 1.5 { return v; }
-    v.q = corner(id % 6u);
+    v.q = corner(id & 3u);
     let p = place(a, now()).xz + (v.q * vec2f(0.89, 0.67) + vec2f(0.19, 0.05)) * a.g1.w;
     v.a = 0.69 * alive(a);
     v.at = clip(vec3f(p.x, 0.023, p.y));
@@ -763,8 +768,8 @@ fn dot_of(a: Agent, id: u32) -> Dot {
     v.g *= smoothstep(21.32, 23.48, t);
     return v;
 }
-@vertex fn vs_glow(@builtin(vertex_index) id: u32) -> Dot { return dot_of(traveller(id / 6u), id % 6u); }
-@vertex fn vs_glow_local(@builtin(vertex_index) id: u32) -> Dot { return dot_of(local_(id / 6u), id % 6u); }
+@vertex fn vs_glow(@builtin(vertex_index) id: u32) -> Dot { return dot_of(traveller(id >> 2u), id & 3u); }
+@vertex fn vs_glow_local(@builtin(vertex_index) id: u32) -> Dot { return dot_of(local_(id >> 2u), id & 3u); }
 @fragment fn fs_glow(v: Dot) -> @location(0) vec4f {
     let a = max(0.0, 1.0 - length(v.q));
     let c = YEL * select(a * a, 1.0, v.small > 0.5) * v.g;
@@ -780,10 +785,10 @@ fn dot_of(a: Agent, id: u32) -> Dot {
 struct Part { @builtin(position) at: vec4f, @location(0) n: vec3f, @location(1) l: vec3f, @location(2) @interpolate(flat) paint: f32 }
 @vertex fn vs_courier(@builtin(vertex_index) id: u32) -> Part {
     var v: Part;
-    let r = base(14u) + id / 36u * 2u;
+    let r = base(14u) + id / 24u * 2u;
     let c0 = b_scene[r];
     let c1 = b_scene[r + 1u];
-    let c = any_face(id % 36u / 6u, id % 6u);
+    let c = any_face((id % 24u) >> 2u, id & 3u);
     let t = now();
     let half = vec3f(c0.w, c1.xy);
     var p = c0.xyz + c.at * half;
@@ -823,9 +828,9 @@ struct Halo { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) 
 @vertex fn vs_aura(@builtin(vertex_index) id: u32) -> Halo {
     var v: Halo;
     v.at = GONE;
-    let i = id / 6u;
+    let i = id >> 2u;
     let t = now();
-    v.q = corner(id % 6u);
+    v.q = corner(id & 3u);
     v.energy = smoothstep(27.9, 30.7, t) * (1.0 - smoothstep(50.0, 52.2, t));
     var p: vec3f;
     if i < 4u {
@@ -857,13 +862,13 @@ struct Spark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: 
 @vertex fn vs_chips(@builtin(vertex_index) id: u32) -> Spark {
     var v: Spark;
     v.at = GONE;
-    let n = id / 6u;
+    let n = id >> 2u;
     let j = f32(n % 60u);
     let i = f32(n / 60u);
     let g = ring(n / 60u);
     if g.w == 0.0 || level() { return v; }
     let t = now();
-    let c = corner(id % 6u);
+    let c = corner(id & 3u);
     let seed = hash(vec2f(j, 3.0 + i));
     let life = fract(t * 1.25 + j / 60.0);
     let tooth = vec2f(cos(0.42), sin(0.42));
@@ -882,12 +887,12 @@ struct Spark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: 
 @vertex fn vs_burst(@builtin(vertex_index) id: u32) -> Spark {
     var v: Spark;
     v.at = GONE;
-    let n = id / 6u;
+    let n = id >> 2u;
     let k = f32(n / 80u);
     let j = f32(n % 80u);
     let t = now() - 45.2 - k * 0.62 - 0.3 * hash(vec2f(k, luck() * 91.0));
     if t < 0.0 || t > 2.2 { return v; }
-    v.q = corner(id % 6u);
+    v.q = corner(id & 3u);
     let a = j * 2.39996;
     let z = 1.0 - 2.0 * (j + 0.5) / 80.0;
     let r = sqrt(1.0 - z * z);
@@ -908,13 +913,13 @@ struct Spark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: 
 @vertex fn vs_light(@builtin(vertex_index) id: u32) -> Shade {
     var v: Shade;
     v.at = GONE;
-    let r = base(9u) + id / 6u * 2u;
+    let r = base(9u) + (id >> 2u) * 2u;
     let c0 = b_kept[r];
     let c1 = b_kept[r + 1u];
     let t = now();
     let q = clip(vec3f(c0.x, min(c0.y, 2.0), c0.z));
     if t < c1.x || q.w < near() || q.w > 62.0 + 0.9 * reach() { return v; }
-    v.q = corner(id % 6u);
+    v.q = corner(id & 3u);
     v.a = 0.36 * ease(t - c1.x) * smoothstep(28.0, 30.0, t) * (0.8 + 0.2 * sin(t * 7.0 + c1.y * 40.0) * sin(t * 3.1 + c1.y * 17.0)) * (1.0 - unlit(c0.xz)) * (1.0 - haziness(c0.xyz)) * (1.0 - mono());
     v.at = sprite(q, v.q, min(c0.w * focal() / q.w * px().y * 1.1, 240.0));
     return v;
@@ -927,7 +932,7 @@ struct Smoke { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1)
 @vertex fn vs_smoke(@builtin(vertex_index) id: u32) -> Smoke {
     var v: Smoke;
     v.at = GONE;
-    let i = base(10u) + id / 6u * 3u;
+    let i = base(10u) + (id >> 2u) * 3u;
     let c0 = b_kept[i];
     let c1 = b_kept[i + 1u];
     let c2 = b_kept[i + 2u];
@@ -937,7 +942,7 @@ struct Smoke { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1)
     let p = vec3f(c0.x + l * l * 4.0 + sin(t * 0.7 + c2.y * 30.0) * l * 0.5, min(c0.y, grown(c1.x, c1.y, c1.z)) + l * 5.0, c0.z - l * 1.6);
     let q = clip(p);
     if t < c1.w + 1.5 || q.w < near() || q.w > 39.0 + reach() || r * focal() * px().y < q.w * 16.0 { return v; }
-    v.q = corner(id % 6u);
+    v.q = corner(id & 3u);
     v.a = 0.19 * smoothstep(28.0, 30.0, t) * smoothstep(0.0, 0.12, l) * (1.0 - l) * (1.0 - l) * mix(0.6, 1.0, deep()) * (1.0 - mono());
     v.c = haze(mix(steel(), white(), 0.35), p);
     v.at = sprite(q, v.q, min(r * focal() / q.w * px().y, 150.0));
@@ -948,9 +953,9 @@ struct Smoke { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1)
 // ------------------------------------------------------------ the opening
 struct Mark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: vec4f }
 @vertex fn vs_ink(@builtin(vertex_index) id: u32) -> Mark {
-    let r = base(15u) + id / 6u * 2u;
+    let r = base(15u) + (id >> 2u) * 2u;
     let b = b_scene[r];
-    let q = (b.xy + b.zw * (corner(id % 6u) * 0.5 + 0.5)) * 2.0 / px() - 1.0;
+    let q = (b.xy + b.zw * (corner(id & 3u) * 0.5 + 0.5)) * 2.0 / px() - 1.0;
     return Mark(vec4f(q.x, -q.y, 0.0, 1.0), b_scene[r + 1u]);
 }
 @fragment fn fs_ink(v: Mark) -> @location(0) vec4f { return v.c; }
@@ -985,7 +990,7 @@ fn shutter(at: vec4f, p: vec2f) -> vec4f {
 @vertex fn vs_bay(@builtin(vertex_index) id: u32) -> Bay {
     var v: Bay;
     v.at = GONE;
-    let i = base(11u) + id / 6u * 3u;
+    let i = base(11u) + (id >> 2u) * 3u;
     let plot = b_kept[i];
     let pad = b_kept[i + 1u];
     let data = b_kept[i + 2u];
@@ -995,7 +1000,7 @@ fn shutter(at: vec4f, p: vec2f) -> vec4f {
     let weld = smoothstep(52.9, 54.88, t);
     let c = mix(pad.xy, plot.xy, weld);
     let half = mix(pad.zw, plot.zz, weld);
-    v.l = corner(id % 6u) * half;
+    v.l = corner(id & 3u) * half;
     v.world = c + v.l;
     let y = (0.012 + smoothstep(51.25 + data.y * 0.9, 53.65, t) * (0.34 + data.w)) * (1.0 - smoothstep(53.66, 54.98, t));
     v.a = vec4f(data.xyz, ready);
@@ -1242,7 +1247,7 @@ struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location
 @vertex fn vs_crowd(@builtin(vertex_index) id: u32) -> Gold {
     var v: Gold;
     v.at = GONE;
-    let i = base(12u) + id / 6u * 2u;
+    let i = base(12u) + (id >> 2u) * 2u;
     let path = b_kept[i];
     let m = b_kept[i + 1u];
     let t = now();
@@ -1262,7 +1267,7 @@ struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location
     p.x += arc * (lane * 2.0 + 8.0 * sin(m.y));
     let k = ease((age - 2.95) / 0.44);
     let size = mix(mix(0.45 + 0.14 * m.x, m.z, k), 0.72, scatter);
-    v.world = p + corner(id % 6u) * size * 0.5;
+    v.world = p + corner(id & 3u) * size * 0.5;
     let y = (1.0 - u) * (6.32 + m.x * 12.0) * 4.0 * u + 3.5 * (1.0 - k);
     var c = clip(vec3f(v.world.x, y, v.world.y));
     // Over everything.

@@ -64,24 +64,28 @@ fn a_minute_of_frames_stays_in_its_data() {
                     let len = |l: &super::Layer| l.sizes.len() as u32;
                     for d in &f.draws {
                         let (each, there) = match d.vertex {
-                            "vs_ring" => (1512, world.wheels.1),
-                            "vs_box" => (18, len(&world.boxes)),
-                            "vs_ware" => (18, len(&world.cargo)),
-                            "vs_drum" => (144, len(&world.drums)),
-                            "vs_card" => (6, len(&world.cards)),
-                            "vs_arm" => (90, len(&world.arms)),
-                            "vs_local" => (90, len(&world.locals)),
-                            "vs_glow_local" => (6, len(&world.locals)),
-                            "vs_glow" => (6, world.travellers.1),
-                            "vs_belt" | "vs_belt_far" => (18, len(&world.belts)),
-                            "vs_belt_flat" => (6, len(&world.belts)),
-                            "vs_bay" => (6, len(&world.bays)),
-                            "vs_light" => (6, world.lights.1),
-                            "vs_smoke" => (6, world.puffs.1),
-                            "vs_crowd" => (6, world.crowd.1),
-                            "vs_ink" => (6, f.ink.len() as u32),
+                            "vs_ring" => (1008, world.wheels.1),
+                            "vs_box" => (12, len(&world.boxes)),
+                            "vs_ware" => (12, len(&world.cargo)),
+                            "vs_drum" => (72, len(&world.drums)),
+                            "vs_card" => (4, len(&world.cards)),
+                            "vs_arm" => (60, len(&world.arms)),
+                            "vs_local" => (60, len(&world.locals)),
+                            "vs_glow_local" => (4, len(&world.locals)),
+                            "vs_glow" => (4, world.travellers.1),
+                            "vs_belt" | "vs_belt_far" => (12, len(&world.belts)),
+                            "vs_belt_flat" => (4, len(&world.belts)),
+                            "vs_bay" => (4, len(&world.bays)),
+                            "vs_light" => (4, world.lights.1),
+                            "vs_smoke" => (4, world.puffs.1),
+                            "vs_crowd" => (4, world.crowd.1),
+                            "vs_ink" => (4, f.ink.len() as u32),
+                            _ if d.quads => (4, u32::MAX / 4),
                             _ => (3, u32::MAX / 3),
                         };
+                        if d.quads {
+                            assert!(d.first % 4 == 0 && d.count % 4 == 0, "{mode:?} {number} at {}: {d:?}", f.time);
+                        }
                         assert!(d.count > 0 && d.first % each == 0 && d.count % each == 0 && d.first + d.count <= each * there, "{mode:?} {number} at {}: {d:?}", f.time);
                         for name in [d.vertex, d.fragment] {
                             assert!(module.entry_points.iter().any(|e| e.name == name), "missing {name}");

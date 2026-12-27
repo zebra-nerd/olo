@@ -37,14 +37,14 @@ struct Kept {
 struct Program {
     source: &'static str,
     shader: gpu::Shader,
-    passes: Vec<(ShadeDraw, gpu::TextureFormat, gpu::RenderPipeline)>,
+    passes: Vec<(ShadeDraw, gpu::TextureFormat, bool, gpu::RenderPipeline)>,
 }
 
 impl Program {
-    fn prepare(&mut self, gpu: &gpu::Context, draw: ShadeDraw, format: gpu::TextureFormat) -> usize {
+    fn prepare(&mut self, gpu: &gpu::Context, draw: ShadeDraw, format: gpu::TextureFormat, depth: bool) -> usize {
         use gpu::ShaderData as _;
         // Counts change with the picture's size and the amount in view.
-        if let Some(i) = self.passes.iter().position(|(d, f, _)| (d.vertex, d.fragment, d.blend, *f) == (draw.vertex, draw.fragment, draw.blend, format)) {
+        if let Some(i) = self.passes.iter().position(|(d, f, dp, _)| (d.vertex, d.fragment, d.blend, *f, *dp) == (draw.vertex, draw.fragment, draw.blend, format, depth)) {
             return i;
         }
         let blend = match draw.blend {
@@ -58,7 +58,7 @@ impl Program {
             vertex: self.shader.at(draw.vertex),
             vertex_fetches: &[],
             primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleList, ..Default::default() },
-            depth_stencil: Some(gpu::DepthStencilState {
+            depth_stencil: depth.then_some(gpu::DepthStencilState {
                 format: DEPTH,
                 depth_write_enabled: draw.blend == ShadeBlend::Opaque,
                 depth_compare: gpu::CompareFunction::LessEqual,
@@ -69,7 +69,7 @@ impl Program {
             color_targets: &[gpu::ColorTargetState { format, blend, write_mask: gpu::ColorWrites::COLOR }],
             multisample_state: gpu::MultisampleState::default(),
         });
-        self.passes.push((draw, format, pipeline));
+        self.passes.push((draw, format, depth, pipeline));
         self.passes.len() - 1
     }
 }
@@ -78,11 +78,12 @@ pub(super) struct Target {
     extent: gpu::Extent,
     /// None when the picture goes straight into the window.
     colour: Option<(gpu::Texture, gpu::TextureView)>,
-    depth: (gpu::Texture, gpu::TextureView),
+    /// None when the picture is flat and needs no depth buffer.
+    depth: Option<(gpu::Texture, gpu::TextureView)>,
 }
 
 impl Target {
-    fn new(gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, extent: gpu::Extent, direct: bool) -> Self {
+    fn new(gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, extent: gpu::Extent, direct: bool, depth: bool) -> Self {
         let mut make = |name, format, usage| {
             let texture = gpu.create_texture(gpu::TextureDesc {
                 name,
@@ -99,11 +100,15 @@ impl Target {
             let view = gpu.create_texture_view(texture, gpu::TextureViewDesc { name, format, dimension: gpu::ViewDimension::D2, subresources: &Default::default() });
             (texture, view)
         };
-        Self { extent, colour: (!direct).then(|| make("picture", COLOUR, gpu::TextureUsage::RESOURCE)), depth: make("picture depth", DEPTH, gpu::TextureUsage::empty()) }
+        Self {
+            extent,
+            colour: (!direct).then(|| make("picture", COLOUR, gpu::TextureUsage::RESOURCE)),
+            depth: depth.then(|| make("picture depth", DEPTH, gpu::TextureUsage::empty())),
+        }
     }
 
     pub(super) fn destroy(self, gpu: &gpu::Context) {
-        for (texture, view) in self.colour.into_iter().chain([self.depth]) {
+        for (texture, view) in self.colour.into_iter().chain(self.depth) {
             gpu.destroy_texture_view(view);
             gpu.destroy_texture(texture);
         }
@@ -150,6 +155,8 @@ pub(super) struct Pictures {
     pub(super) retired: Vec<Target>,
     order: Vec<usize>,
     kept: Vec<Kept>,
+    /// Shared triangle-list index buffer for four-corner quads: [0,1,2, 0,2,3, ...].
+    quad_indices: Option<(gpu::Buffer, u32)>,
     let_go: Vec<gpu::Buffer>,
 }
 
@@ -162,10 +169,11 @@ impl Pictures {
                 let extent = gpu::Extent { width, height, depth: 1 };
                 // (Only ever the first: what is under everything else.)
                 let direct = direct.take();
+                let need_depth = picture.depth;
                 if slot == self.targets.len() {
-                    self.targets.push(Target::new(gpu, encoder, extent, direct.is_some()));
-                } else if self.targets[slot].extent != extent || self.targets[slot].colour.is_some() == direct.is_some() {
-                    self.retired.push(std::mem::replace(&mut self.targets[slot], Target::new(gpu, encoder, extent, direct.is_some())));
+                    self.targets.push(Target::new(gpu, encoder, extent, direct.is_some(), need_depth));
+                } else if self.targets[slot].extent != extent || self.targets[slot].colour.is_some() == direct.is_some() || self.targets[slot].depth.is_some() != need_depth {
+                    self.retired.push(std::mem::replace(&mut self.targets[slot], Target::new(gpu, encoder, extent, direct.is_some(), need_depth)));
                 }
                 self.draw(gpu, encoder, belt, picture, slot, direct);
                 slot += 1;
@@ -180,6 +188,34 @@ impl Pictures {
             }
             true
         });
+    }
+
+    fn quad_index_buffer(&mut self, gpu: &gpu::Context, quads: u32) -> gpu::BufferPiece {
+        if let Some((buf, cap)) = self.quad_indices
+            && cap >= quads
+        {
+            return buf.into();
+        }
+        let cap = quads.next_power_of_two().max(4096);
+        let size = cap as u64 * 6 * 4;
+        let buffer = gpu.create_buffer(gpu::BufferDesc { name: "quad indices", size, memory: gpu::Memory::Shared });
+        // SAFETY: `buffer` holds `cap * 6` u32 indices and is unused by the GPU.
+        let dst = unsafe { std::slice::from_raw_parts_mut(buffer.data().cast::<u32>(), cap as usize * 6) };
+        for q in 0..cap {
+            let v = q * 4;
+            let o = q as usize * 6;
+            dst[o] = v;
+            dst[o + 1] = v + 1;
+            dst[o + 2] = v + 2;
+            dst[o + 3] = v;
+            dst[o + 4] = v + 2;
+            dst[o + 5] = v + 3;
+        }
+        gpu.sync_buffer(buffer);
+        if let Some((old, _)) = self.quad_indices.replace((buffer, cap)) {
+            self.let_go.push(old);
+        }
+        buffer.into()
     }
 
     /// Where a picture's unchanging data is on the GPU, copied there the
@@ -207,31 +243,47 @@ impl Pictures {
         // SAFETY: a nonempty slice of four-float rows with no padding.
         let data = unsafe { belt.alloc_typed(&picture.data, gpu) };
         let kept = picture.kept.as_ref().filter(|k| !k.is_empty()).map_or(data, |k| self.keep(gpu, k));
+        let max_quads = picture.draws.iter().filter(|d| d.quads).map(|d| d.count / 4).max().unwrap_or(0);
+        let quad_buf = (max_quads > 0).then(|| self.quad_index_buffer(gpu, max_quads));
         let target = &self.targets[slot];
         let (view, format) = match (direct, &target.colour) {
             (Some(d), _) => (d.view, d.format),
             (None, Some(own)) => (own.1, COLOUR),
             (None, None) => return,
         };
+        let depth = target.depth.is_some();
         let program = &mut self.programs[index];
         self.order.clear();
-        self.order.extend(picture.draws.iter().map(|&d| program.prepare(gpu, d, format)));
+        let mut last: Option<(ShadeDraw, usize)> = None;
+        for &d in &picture.draws {
+            let idx = match last {
+                Some((p, idx)) if std::ptr::eq(p.vertex, d.vertex) && std::ptr::eq(p.fragment, d.fragment) && p.blend == d.blend => idx,
+                _ => program.prepare(gpu, d, format, depth),
+            };
+            last = Some((d, idx));
+            self.order.push(idx);
+        }
         let [r, g, b] = picture.ground;
+        let depth_stencil = target.depth.map(|(_, view)| gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::White), finish_op: gpu::FinishOp::Discard });
         let mut pass = encoder.render(
             "shaded picture",
             gpu::RenderTargetSet {
                 colors: &[gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::Custom([r, g, b, 1.0])), finish_op: gpu::FinishOp::Store }],
-                depth_stencil: Some(gpu::RenderTarget { view: target.depth.1, init_op: gpu::InitOp::Clear(gpu::TextureColor::White), finish_op: gpu::FinishOp::Discard }),
+                depth_stencil,
             },
         );
         let mut at = 0;
         while at < self.order.len() {
             let index = self.order[at];
-            let mut draw_pass = pass.with(&program.passes[index].2);
+            let mut draw_pass = pass.with(&program.passes[index].3);
             draw_pass.bind(0, &Inputs { b_scene: data, b_kept: kept });
             while self.order.get(at) == Some(&index) {
                 let draw = &picture.draws[at];
-                draw_pass.draw(draw.first, draw.count, 0, 1);
+                if draw.quads {
+                    draw_pass.draw_indexed(quad_buf.expect("quad index buffer"), gpu::IndexType::U32, draw.count / 4 * 6, draw.first as i32, 0, 1);
+                } else {
+                    draw_pass.draw(draw.first, draw.count, 0, 1);
+                }
                 at += 1;
             }
         }
@@ -249,9 +301,12 @@ impl Pictures {
     pub(super) fn destroy(&mut self, gpu: &gpu::Context) {
         self.retired.append(&mut self.targets);
         self.let_go.extend(self.kept.drain(..).map(|k| k.buffer));
+        if let Some((buf, _)) = self.quad_indices.take() {
+            self.let_go.push(buf);
+        }
         self.release(gpu);
         for mut program in self.programs.drain(..) {
-            for (_, _, pipeline) in &mut program.passes {
+            for (_, _, _, pipeline) in &mut program.passes {
                 gpu.destroy_render_pipeline(pipeline);
             }
         }

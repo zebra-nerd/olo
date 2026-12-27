@@ -569,14 +569,14 @@ impl NightShift {
         let edges = solids * 4 * corner;
         let inlays = (paths - start) / 5 - solids;
         [
-            ShadeDraw { vertex: "vs_sky", fragment: "fs_sky", first: 0, count: 3, blend: Opaque },
-            ShadeDraw { vertex: "vs_stars", fragment: "fs_glow", first: 0, count: 6 * stars, blend: Additive },
-            ShadeDraw { vertex: "vs_ring", fragment: "fs_surface", first: 0, count: 6 * slices * (SECTION.len() as u32 - 1), blend: Opaque },
-            ShadeDraw { vertex: "vs_trails", fragment: "fs_trails", first: 0, count: 6 * (knots - 1) * 7 * 3, blend: Additive },
-            ShadeDraw { vertex: "vs_panels", fragment: "fs_surface", first: 0, count: 15 * edges, blend: Opaque },
-            ShadeDraw { vertex: "vs_rim", fragment: "fs_surface", first: 0, count: 6 * (slices * 2 + edges), blend: Alpha },
-            ShadeDraw { vertex: "vs_inlay", fragment: "fs_inlay", first: 0, count: 6 * inlays, blend: Alpha },
-            ShadeDraw { vertex: "vs_lights", fragment: "fs_glow", first: 0, count: 3 * (self.data.len() as u32 - lights), blend: Additive },
+            ShadeDraw { vertex: "vs_sky", fragment: "fs_sky", first: 0, count: 3, blend: Opaque, quads: false },
+            ShadeDraw { vertex: "vs_stars", fragment: "fs_glow", first: 0, count: 6 * stars, blend: Additive, quads: false },
+            ShadeDraw { vertex: "vs_ring", fragment: "fs_surface", first: 0, count: 6 * slices * (SECTION.len() as u32 - 1), blend: Opaque, quads: false },
+            ShadeDraw { vertex: "vs_trails", fragment: "fs_trails", first: 0, count: 6 * (knots - 1) * 7 * 3, blend: Additive, quads: false },
+            ShadeDraw { vertex: "vs_panels", fragment: "fs_surface", first: 0, count: 15 * edges, blend: Opaque, quads: false },
+            ShadeDraw { vertex: "vs_rim", fragment: "fs_surface", first: 0, count: 6 * (slices * 2 + edges), blend: Alpha, quads: false },
+            ShadeDraw { vertex: "vs_inlay", fragment: "fs_inlay", first: 0, count: 6 * inlays, blend: Alpha, quads: false },
+            ShadeDraw { vertex: "vs_lights", fragment: "fs_glow", first: 0, count: 3 * (self.data.len() as u32 - lights), blend: Additive, quads: false },
         ]
     }
 }

@@ -112,9 +112,9 @@ impl Slipstream {
             break;
         }
         [
-            ShadeDraw { vertex: "vs_land", fragment: "fs_land", first: 0, count: 3, blend: ShadeBlend::Opaque },
-            ShadeDraw { vertex: "vs_breeze", fragment: "fs_dust", first: 0, count: 3 * 5 * breeze, blend: ShadeBlend::Alpha },
-            ShadeDraw { vertex: "vs_gust", fragment: "fs_dust", first: 0, count: 3 * grains, blend: ShadeBlend::Alpha },
+            ShadeDraw { vertex: "vs_land", fragment: "fs_land", first: 0, count: 3, blend: ShadeBlend::Opaque, quads: false },
+            ShadeDraw { vertex: "vs_breeze", fragment: "fs_dust", first: 0, count: 3 * 5 * breeze, blend: ShadeBlend::Alpha, quads: false },
+            ShadeDraw { vertex: "vs_gust", fragment: "fs_dust", first: 0, count: 3 * grains, blend: ShadeBlend::Alpha, quads: false },
         ]
     }
 }

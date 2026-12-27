@@ -246,17 +246,21 @@ impl Factory {
     }
 
     fn put(&mut self, vertex: &'static str, fragment: &'static str, first: u32, count: u32, blend: ShadeBlend) {
+        self.put_mode(vertex, fragment, first, count, blend, true);
+    }
+
+    fn put_mode(&mut self, vertex: &'static str, fragment: &'static str, first: u32, count: u32, blend: ShadeBlend, quads: bool) {
         if count == 0 {
             return;
         }
         // Stretches that follow each other are one.
         if let Some(d) = self.draws.last_mut()
-            && (d.vertex, d.fragment, d.blend, d.first + d.count) == (vertex, fragment, blend, first)
+            && (d.vertex, d.fragment, d.blend, d.quads, d.first + d.count) == (vertex, fragment, blend, quads, first)
         {
             d.count += count;
             return;
         }
-        self.draws.push(ShadeDraw { vertex, fragment, first, count, blend });
+        self.draws.push(ShadeDraw { vertex, fragment, first, count, blend, quads });
     }
 
     /// The instances of `layer` in the tiles seen at a scale in `within`
@@ -371,32 +375,29 @@ impl Factory {
         let mut near = 0;
         if hardware {
             let n = of(self.show.world.as_ref(), |w| w.wheels);
-            self.put("vs_ring", "fs_gear", 0, n * 1512, Opaque);
+            self.put("vs_ring", "fs_gear", 0, n * 1008, Opaque);
             if carrier {
                 self.here(Of::Courier);
                 let parts = courier_parts();
                 let n = parts.len() as u32 / 2;
                 self.data.extend(parts);
-                self.put("vs_courier", "fs_courier", 0, n * 36, Opaque);
+                self.put("vs_courier", "fs_courier", 0, n * 24, Opaque);
             }
-            self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4, ["vs_box", "fs_box"], 18, Opaque);
-            self.tiles(|w| &w.cargo, &seen, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 18, Opaque);
-            self.tiles(|w| &w.drums, &seen, any.clone(), 28.0 * q, ["vs_drum", "fs_gear"], 144, Opaque);
-            self.tiles(|w| &w.arms, &seen, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 90, Opaque);
-            self.tiles(|w| &w.locals, &seen, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 90, Opaque);
+            self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4, ["vs_box", "fs_box"], 12, Opaque);
+            self.tiles(|w| &w.cargo, &seen, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
+            self.tiles(|w| &w.drums, &seen, any.clone(), 28.0 * q, ["vs_drum", "fs_gear"], 72, Opaque);
+            self.tiles(|w| &w.arms, &seen, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
+            self.tiles(|w| &w.locals, &seen, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
             if t >= 26.6 {
                 self.here(Of::Near);
                 near = self.travellers(t, &c, height, body);
             }
-            self.put("vs_traveller", "fs_agent", 0, near * 90, Opaque);
+            self.put("vs_traveller", "fs_agent", 0, near * 60, Opaque);
         }
-        if (16.4..53.6).contains(&t) {
-            let [low, near] = if plan { [inf; 2] } else { [14.0 * q, 48.0 * q] };
-            self.tiles(|w| &w.belts, &seen, near..inf, 0.0, ["vs_belt", "fs_belt"], 18, Opaque);
-            self.tiles(|w| &w.belts, &seen, low..near, 0.0, ["vs_belt_far", "fs_belt"], 18, Opaque);
-            self.tiles(|w| &w.belts, &seen, 0.0..low, 0.0, ["vs_belt_flat", "fs_belt"], 6, Opaque);
-        }
-        if (16.25..59.12).contains(&t) {
+        let draw_bays = |this: &mut Factory, seen: &[Seen]| {
+            if !(16.25..59.12).contains(&t) {
+                return;
+            }
             let fragment = if t < 51.25 {
                 "fs_bay"
             } else if t < 57.42 {
@@ -405,52 +406,65 @@ impl Factory {
                 "fs_shutter"
             };
             if seen.is_empty() {
-                let n = self.show.world.as_ref().map_or(0, |w| w.bays.sizes.len() as u32);
-                self.put("vs_bay", fragment, 0, n * 6, Opaque);
+                let n = this.show.world.as_ref().map_or(0, |w| w.bays.sizes.len() as u32);
+                this.put("vs_bay", fragment, 0, n * 4, Opaque);
             } else {
-                self.tiles(|w| &w.bays, &seen, any.clone(), 0.0, ["vs_bay", fragment], 6, Opaque);
+                this.tiles(|w| &w.bays, seen, any.clone(), 0.0, ["vs_bay", fragment], 4, Opaque);
             }
+        };
+        // Flat plan draws bays under belts in painter's order so no depth buffer is needed.
+        if plan {
+            draw_bays(self, &seen);
+        }
+        if (16.4..53.6).contains(&t) {
+            let [low, near] = if plan { [inf; 2] } else { [14.0 * q, 48.0 * q] };
+            self.tiles(|w| &w.belts, &seen, near..inf, 0.0, ["vs_belt", "fs_belt"], 12, Opaque);
+            self.tiles(|w| &w.belts, &seen, low..near, 0.0, ["vs_belt_far", "fs_belt"], 12, Opaque);
+            self.tiles(|w| &w.belts, &seen, 0.0..low, 0.0, ["vs_belt_flat", "fs_belt"], 4, Opaque);
+        }
+        if !plan {
+            draw_bays(self, &seen);
         }
         // (From above, and round the mark, there is only the ground.)
         if t > 26.25 && t < 54.6 {
-            self.put("vs_sky", "fs_sky", 0, 3, Opaque);
+            self.put_mode("vs_sky", "fs_sky", 0, 3, Opaque, false);
         }
         if hardware {
-            self.tiles(|w| &w.cards, &seen, any.clone(), 8.0 * q, ["vs_card", "fs_gear"], 6, Opaque);
+            self.tiles(|w| &w.cards, &seen, any.clone(), 8.0 * q, ["vs_card", "fs_gear"], 4, Opaque);
         }
-        self.put("vs_shadow", "fs_shadow", 0, near * 6, Alpha);
+        self.put("vs_shadow", "fs_shadow", 0, near * 4, Alpha);
         if t > 28.0 && t < 51.4 {
             let n = of(self.show.world.as_ref(), |w| w.puffs);
-            self.put("vs_smoke", "fs_smoke", 0, n * 6, Alpha);
+            self.put("vs_smoke", "fs_smoke", 0, n * 4, Alpha);
         }
         if t > 50.7 && t < 59.2 {
             let n = of(self.show.world.as_ref(), |w| w.crowd);
-            self.put("vs_crowd", "fs_crowd", 0, n * 6, Alpha);
+            self.put("vs_crowd", "fs_crowd", 0, n * 4, Alpha);
         }
         if opening::shows(t) {
             self.here(Of::Ink);
             self.data.extend(self.ink.iter().flatten());
-            self.put("vs_ink", "fs_ink", 0, self.ink.len() as u32 * 6, Alpha);
+            self.put("vs_ink", "fs_ink", 0, self.ink.len() as u32 * 4, Alpha);
         }
         // Light comes last, over everything it can reach.
         if let Some(event) = self.show.world.as_ref().map(|w| w.traits.event) {
             if t > 27.9 && t < 52.2 {
-                self.put("vs_aura", "fs_aura", 0, if carrier { 36 } else { 24 }, Additive);
+                self.put("vs_aura", "fs_aura", 0, if carrier { 24 } else { 16 }, Additive);
             }
             if t > 30.0 && t < 50.0 {
-                self.put("vs_chips", "fs_chips", 0, 240 * 6, Additive);
+                self.put("vs_chips", "fs_chips", 0, 240 * 4, Additive);
             }
             if t > 29.0 && t < 51.4 {
                 let n = of(self.show.world.as_ref(), |w| w.lights);
-                self.put("vs_light", "fs_light", 0, n * 6, Additive);
+                self.put("vs_light", "fs_light", 0, n * 4, Additive);
             }
             if t > 21.3 && t < 53.7 {
-                self.tiles(|w| &w.locals, &seen, any, 0.0, ["vs_glow_local", "fs_glow"], 6, Additive);
+                self.tiles(|w| &w.locals, &seen, any, 0.0, ["vs_glow_local", "fs_glow"], 4, Additive);
                 let n = of(self.show.world.as_ref(), |w| w.travellers);
-                self.put("vs_glow", "fs_glow", 0, n * 6, Additive);
+                self.put("vs_glow", "fs_glow", 0, n * 4, Additive);
             }
             if event == Event::Fireworks && t > 44.8 && t < 51.5 {
-                self.put("vs_burst", "fs_burst", 0, 560 * 6, Additive);
+                self.put("vs_burst", "fs_burst", 0, 560 * 4, Additive);
             }
         }
         pixel
@@ -528,8 +542,10 @@ impl Module for Factory {
         }
         self.advance(f.dt);
         let pixel = self.frame(w as u32, h as u32);
+        let t = self.tick as f64 / 60.0;
+        let depth = (TILT..54.95).contains(&t);
         let kept = self.show.world.as_ref().map(|w| &w.kept);
-        if self.sparse || !f.canvas.shade_scene(f.rect, &Shading { shader: include_str!("factory.wgsl"), pixel, ground: hex(colours::GROUND), kept, data: &self.data, draws: &self.draws }) {
+        if self.sparse || !f.canvas.shade_scene(f.rect, &Shading { shader: include_str!("factory.wgsl"), pixel, depth, ground: hex(colours::GROUND), kept, data: &self.data, draws: &self.draws }) {
             self.plain(f);
         }
     }

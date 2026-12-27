@@ -1297,188 +1297,192 @@ impl BladeRenderer {
             },
         };
 
-        let mut pass = self.command_encoder.render(
-            "main",
-            gpu::RenderTargetSet {
-                colors: &[gpu::RenderTarget {
-                    view: frame.texture_view(),
-                    init_op: match under {
-                        Some(1) => gpu::InitOp::Load,
-                        Some(_) => gpu::InitOp::DontCare,
-                        None if scissor.is_some() => gpu::InitOp::Load,
-                        None => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
-                    },
-                    finish_op: gpu::FinishOp::Store,
-                }],
-                depth_stencil: None,
-            },
-        );
-        if let Some(rects) = scissor.as_ref().filter(|_| under.is_none()) {
-            // What changed starts afresh, as a whole frame's clear would
-            // have it; nothing outside it is touched.
-            for rect in rects.iter().filter(|r| r.w > 0 && r.h > 0) {
-                pass.clear_rect(rect);
-            }
-        }
-
-        profiling::scope!("render pass");
-        let mut next_picture = 0;
-        for batch in scene.batches() {
-            match batch {
-                PrimitiveBatch::Quads(quads) => {
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.quads);
-                    encoder.bind(0, &ShaderQuadsData { globals, b_quads: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 4, 0, quads.len() as u32));
-                }
-                PrimitiveBatch::Shadows(shadows) => {
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(shadows, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.shadows);
-                    encoder.bind(0, &ShaderShadowsData { globals, b_shadows: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 4, 0, shadows.len() as u32));
-                }
-                PrimitiveBatch::Paths(paths) => {
-                    let Some(first_path) = paths.first() else {
-                        continue;
-                    };
-                    drop(pass);
-                    self.draw_paths_to_intermediate(paths, self.surface_config.size.width as f32, self.surface_config.size.height as f32);
-                    let path_view = self.path_targets().view;
-                    pass = self.command_encoder.render(
-                        "main",
-                        gpu::RenderTargetSet { colors: &[gpu::RenderTarget { view: frame.texture_view(), init_op: gpu::InitOp::Load, finish_op: gpu::FinishOp::Store }], depth_stencil: None },
-                    );
-                    let mut encoder = pass.with(&self.pipelines.paths);
-                    // When copying paths from the intermediate texture to the drawable,
-                    // each pixel must only be copied once, in case of transparent paths.
-                    //
-                    // If all paths have the same draw order, then their bounds are all
-                    // disjoint, so we can copy each path's bounds individually. If this
-                    // batch combines different draw orders, we perform a single copy
-                    // for a minimal spanning rect.
-                    let sprites = if paths.last().unwrap().order == first_path.order {
-                        paths.iter().map(|path| PathSprite { bounds: path.clipped_bounds() }).collect()
-                    } else {
-                        let mut bounds = first_path.clipped_bounds();
-                        for path in paths.iter().skip(1) {
-                            bounds = bounds.union(&path.clipped_bounds());
-                        }
-                        vec![PathSprite { bounds }]
-                    };
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
-                    encoder.bind(0, &ShaderPathsData { globals, t_sprite: path_view, s_sprite: self.atlas_sampler, b_path_sprites: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 4, 0, sprites.len() as u32));
-                }
-                PrimitiveBatch::Underlines(underlines) => {
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(underlines, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.underlines);
-                    encoder.bind(0, &ShaderUnderlinesData { globals, b_underlines: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 4, 0, underlines.len() as u32));
-                }
-                PrimitiveBatch::Segments(segments) => {
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(segments, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.segments);
-                    encoder.bind(0, &ShaderSegmentsData { globals, b_segments: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 4, 0, segments.len() as u32));
-                }
-                PrimitiveBatch::Sectors(sectors) => {
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(sectors, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.sectors);
-                    encoder.bind(0, &ShaderSectorsData { globals, b_sectors: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 4, 0, sectors.len() as u32));
-                }
-                PrimitiveBatch::MonochromeSprites { texture_id, sprites } => {
-                    let tex_info = self.atlas.get_texture_info(texture_id);
-                    // (Copied run by run from the views' kept drawings, each
-                    // glyph put in place on its way: the frame holds no
-                    // copy of them.)
-                    let count = sprites.len();
-                    let instance_buf = self.instance_belt.alloc((count * std::mem::size_of::<crate::scene::MonochromeSprite>()) as u64, &self.gpu);
-                    let to = instance_buf.data() as *mut crate::scene::MonochromeSprite;
-                    let mut at = 0;
-                    sprites.pieces(|piece| match piece {
-                        crate::scene::Piece::AsIs(list) => {
-                            debug_assert!(at + list.len() <= count);
-                            // SAFETY: the belt gave room for `count`, and the pieces are `count` glyphs.
-                            unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), to.add(at), list.len()) };
-                            at += list.len();
-                        }
-                        crate::scene::Piece::One(glyph) => {
-                            debug_assert!(at < count);
-                            // SAFETY: as above.
-                            unsafe { std::ptr::write_unaligned(to.add(at), glyph) };
-                            at += 1;
-                        }
-                    });
-                    let pipeline = match &self.subpixel_sprites {
-                        Some(subpixel) if texture_id.kind == crate::AtlasTextureKind::Subpixel => &**subpixel,
-                        _ => &self.pipelines.mono_sprites,
-                    };
-                    let mut encoder = pass.with(pipeline);
-                    encoder.bind(
-                        0,
-                        &ShaderMonoSpritesData {
-                            globals,
-                            gamma_ratios: self.rendering_parameters.gamma_ratios,
-                            grayscale_enhanced_contrast: self.rendering_parameters.grayscale_enhanced_contrast,
-                            t_sprite: tex_info.raw_view,
-                            s_sprite: self.atlas_sampler,
-                            b_mono_sprites: instance_buf,
+        // When the direct picture is the only primitive in the scene, it
+        // already wrote the window image; skip opening an empty main pass.
+        if direct.is_none() || scene.len() > 1 {
+            let mut pass = self.command_encoder.render(
+                "main",
+                gpu::RenderTargetSet {
+                    colors: &[gpu::RenderTarget {
+                        view: frame.texture_view(),
+                        init_op: match under {
+                            Some(1) => gpu::InitOp::Load,
+                            Some(_) => gpu::InitOp::DontCare,
+                            None if scissor.is_some() => gpu::InitOp::Load,
+                            None => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
                         },
-                    );
-                    each_part!(encoder, encoder.draw(0, 4, 0, count as u32));
+                        finish_op: gpu::FinishOp::Store,
+                    }],
+                    depth_stencil: None,
+                },
+            );
+            if let Some(rects) = scissor.as_ref().filter(|_| under.is_none()) {
+                // What changed starts afresh, as a whole frame's clear would
+                // have it; nothing outside it is touched.
+                for rect in rects.iter().filter(|r| r.w > 0 && r.h > 0) {
+                    pass.clear_rect(rect);
                 }
-                PrimitiveBatch::PolychromeSprites { texture_id, sprites } => {
-                    let tex_info = self.atlas.get_texture_info(texture_id);
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.poly_sprites);
-                    encoder.bind(0, &ShaderPolySpritesData { globals, t_sprite: tex_info.raw_view, s_sprite: self.atlas_sampler, b_poly_sprites: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 4, 0, sprites.len() as u32));
-                }
-                PrimitiveBatch::ImageTriangles { texture_id, triangles } => {
-                    let tex_info = self.atlas.get_texture_info(texture_id);
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(triangles, &self.gpu) };
-                    let mut encoder = pass.with(&self.pipelines.image_triangles);
-                    encoder.bind(0, &ShaderImageTrianglesData { globals, t_sprite: tex_info.raw_view, s_sprite: self.atlas_sampler, b_image_triangles: instance_buf });
-                    each_part!(encoder, encoder.draw(0, 3, 0, triangles.len() as u32));
-                }
-                PrimitiveBatch::Surfaces(surfaces) => {
-                    for surface in surfaces {
-                        match &surface.frame {
-                            crate::SurfaceFrame::Paint(picture, opacity) => {
-                                let target = &self.pictures.targets[next_picture];
-                                next_picture += 1;
-                                let first = next_picture == 1;
-                                if first && direct.is_some() {
-                                    continue;
-                                }
-                                let mut draw = pass.with(if first && under.is_some() { &self.pipelines.pictures } else { &self.pipelines.poly_sprites });
-                                draw.bind(0, &shaded_sprite(target, surface, picture.pixel, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
-                                each_part!(draw, draw.draw(0, 4, 0, 1));
+            }
+
+            profiling::scope!("render pass");
+            let mut next_picture = 0;
+            for batch in scene.batches() {
+                match batch {
+                    PrimitiveBatch::Quads(quads) => {
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
+                        let mut encoder = pass.with(&self.pipelines.quads);
+                        encoder.bind(0, &ShaderQuadsData { globals, b_quads: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 4, 0, quads.len() as u32));
+                    }
+                    PrimitiveBatch::Shadows(shadows) => {
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(shadows, &self.gpu) };
+                        let mut encoder = pass.with(&self.pipelines.shadows);
+                        encoder.bind(0, &ShaderShadowsData { globals, b_shadows: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 4, 0, shadows.len() as u32));
+                    }
+                    PrimitiveBatch::Paths(paths) => {
+                        let Some(first_path) = paths.first() else {
+                            continue;
+                        };
+                        drop(pass);
+                        self.draw_paths_to_intermediate(paths, self.surface_config.size.width as f32, self.surface_config.size.height as f32);
+                        let path_view = self.path_targets().view;
+                        pass = self.command_encoder.render(
+                            "main",
+                            gpu::RenderTargetSet { colors: &[gpu::RenderTarget { view: frame.texture_view(), init_op: gpu::InitOp::Load, finish_op: gpu::FinishOp::Store }], depth_stencil: None },
+                        );
+                        let mut encoder = pass.with(&self.pipelines.paths);
+                        // When copying paths from the intermediate texture to the drawable,
+                        // each pixel must only be copied once, in case of transparent paths.
+                        //
+                        // If all paths have the same draw order, then their bounds are all
+                        // disjoint, so we can copy each path's bounds individually. If this
+                        // batch combines different draw orders, we perform a single copy
+                        // for a minimal spanning rect.
+                        let sprites = if paths.last().unwrap().order == first_path.order {
+                            paths.iter().map(|path| PathSprite { bounds: path.clipped_bounds() }).collect()
+                        } else {
+                            let mut bounds = first_path.clipped_bounds();
+                            for path in paths.iter().skip(1) {
+                                bounds = bounds.union(&path.clipped_bounds());
                             }
-                            crate::SurfaceFrame::Video(frame) => {
-                                let Some(pair) = self.yuv.get(&frame.stream).and_then(|t| t.pairs[t.current].as_ref()) else {
-                                    continue;
-                                };
-                                let mut draw = pass.with(&self.pipelines.surfaces);
-                                draw.bind(
-                                    0,
-                                    &ShaderSurfacesData {
-                                        globals,
-                                        surface_locals: SurfaceParams { bounds: surface.bounds.into(), content_mask: surface.content_mask.bounds.into(), rgb_from_yuv: frame.rgb_matrix() },
-                                        t_y: pair.y_view,
-                                        t_cb_cr: pair.uv_view,
-                                        s_surface: self.atlas_sampler,
-                                    },
-                                );
-                                each_part!(draw, draw.draw(0, 4, 0, 1));
+                            vec![PathSprite { bounds }]
+                        };
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
+                        encoder.bind(0, &ShaderPathsData { globals, t_sprite: path_view, s_sprite: self.atlas_sampler, b_path_sprites: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 4, 0, sprites.len() as u32));
+                    }
+                    PrimitiveBatch::Underlines(underlines) => {
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(underlines, &self.gpu) };
+                        let mut encoder = pass.with(&self.pipelines.underlines);
+                        encoder.bind(0, &ShaderUnderlinesData { globals, b_underlines: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 4, 0, underlines.len() as u32));
+                    }
+                    PrimitiveBatch::Segments(segments) => {
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(segments, &self.gpu) };
+                        let mut encoder = pass.with(&self.pipelines.segments);
+                        encoder.bind(0, &ShaderSegmentsData { globals, b_segments: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 4, 0, segments.len() as u32));
+                    }
+                    PrimitiveBatch::Sectors(sectors) => {
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(sectors, &self.gpu) };
+                        let mut encoder = pass.with(&self.pipelines.sectors);
+                        encoder.bind(0, &ShaderSectorsData { globals, b_sectors: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 4, 0, sectors.len() as u32));
+                    }
+                    PrimitiveBatch::MonochromeSprites { texture_id, sprites } => {
+                        let tex_info = self.atlas.get_texture_info(texture_id);
+                        // (Copied run by run from the views' kept drawings, each
+                        // glyph put in place on its way: the frame holds no
+                        // copy of them.)
+                        let count = sprites.len();
+                        let instance_buf = self.instance_belt.alloc((count * std::mem::size_of::<crate::scene::MonochromeSprite>()) as u64, &self.gpu);
+                        let to = instance_buf.data() as *mut crate::scene::MonochromeSprite;
+                        let mut at = 0;
+                        sprites.pieces(|piece| match piece {
+                            crate::scene::Piece::AsIs(list) => {
+                                debug_assert!(at + list.len() <= count);
+                                // SAFETY: the belt gave room for `count`, and the pieces are `count` glyphs.
+                                unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), to.add(at), list.len()) };
+                                at += list.len();
+                            }
+                            crate::scene::Piece::One(glyph) => {
+                                debug_assert!(at < count);
+                                // SAFETY: as above.
+                                unsafe { std::ptr::write_unaligned(to.add(at), glyph) };
+                                at += 1;
+                            }
+                        });
+                        let pipeline = match &self.subpixel_sprites {
+                            Some(subpixel) if texture_id.kind == crate::AtlasTextureKind::Subpixel => &**subpixel,
+                            _ => &self.pipelines.mono_sprites,
+                        };
+                        let mut encoder = pass.with(pipeline);
+                        encoder.bind(
+                            0,
+                            &ShaderMonoSpritesData {
+                                globals,
+                                gamma_ratios: self.rendering_parameters.gamma_ratios,
+                                grayscale_enhanced_contrast: self.rendering_parameters.grayscale_enhanced_contrast,
+                                t_sprite: tex_info.raw_view,
+                                s_sprite: self.atlas_sampler,
+                                b_mono_sprites: instance_buf,
+                            },
+                        );
+                        each_part!(encoder, encoder.draw(0, 4, 0, count as u32));
+                    }
+                    PrimitiveBatch::PolychromeSprites { texture_id, sprites } => {
+                        let tex_info = self.atlas.get_texture_info(texture_id);
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
+                        let mut encoder = pass.with(&self.pipelines.poly_sprites);
+                        encoder.bind(0, &ShaderPolySpritesData { globals, t_sprite: tex_info.raw_view, s_sprite: self.atlas_sampler, b_poly_sprites: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 4, 0, sprites.len() as u32));
+                    }
+                    PrimitiveBatch::ImageTriangles { texture_id, triangles } => {
+                        let tex_info = self.atlas.get_texture_info(texture_id);
+                        let instance_buf = unsafe { self.instance_belt.alloc_typed(triangles, &self.gpu) };
+                        let mut encoder = pass.with(&self.pipelines.image_triangles);
+                        encoder.bind(0, &ShaderImageTrianglesData { globals, t_sprite: tex_info.raw_view, s_sprite: self.atlas_sampler, b_image_triangles: instance_buf });
+                        each_part!(encoder, encoder.draw(0, 3, 0, triangles.len() as u32));
+                    }
+                    PrimitiveBatch::Surfaces(surfaces) => {
+                        for surface in surfaces {
+                            match &surface.frame {
+                                crate::SurfaceFrame::Paint(picture, opacity) => {
+                                    let target = &self.pictures.targets[next_picture];
+                                    next_picture += 1;
+                                    let first = next_picture == 1;
+                                    if first && direct.is_some() {
+                                        continue;
+                                    }
+                                    let mut draw = pass.with(if first && under.is_some() { &self.pipelines.pictures } else { &self.pipelines.poly_sprites });
+                                    draw.bind(0, &shaded_sprite(target, surface, picture.pixel, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
+                                    each_part!(draw, draw.draw(0, 4, 0, 1));
+                                }
+                                crate::SurfaceFrame::Video(frame) => {
+                                    let Some(pair) = self.yuv.get(&frame.stream).and_then(|t| t.pairs[t.current].as_ref()) else {
+                                        continue;
+                                    };
+                                    let mut draw = pass.with(&self.pipelines.surfaces);
+                                    draw.bind(
+                                        0,
+                                        &ShaderSurfacesData {
+                                            globals,
+                                            surface_locals: SurfaceParams { bounds: surface.bounds.into(), content_mask: surface.content_mask.bounds.into(), rgb_from_yuv: frame.rgb_matrix() },
+                                            t_y: pair.y_view,
+                                            t_cb_cr: pair.uv_view,
+                                            s_surface: self.atlas_sampler,
+                                        },
+                                    );
+                                    each_part!(draw, draw.draw(0, 4, 0, 1));
+                                }
                             }
                         }
                     }
                 }
             }
+            drop(pass);
         }
-        drop(pass);
 
         if let Some(shown) = shown {
             self.command_encoder.set_present_damage(&shown);
@@ -1681,12 +1685,13 @@ mod tests {
             let picture = ShadePicture {
                 shader: SHADER,
                 pixel: 1,
+                depth: true,
                 kept: None,
                 ground: [0.0; 3],
                 data: Box::new([[red, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]),
                 draws: Box::new([
-                    ShadeDraw { vertex: "surface", fragment: "paint", first: 0, count: 3, blend: ShadeBlend::Opaque },
-                    ShadeDraw { vertex: "surface", fragment: "lamp", first: 0, count: 3, blend: ShadeBlend::Additive },
+                    ShadeDraw { vertex: "surface", fragment: "paint", first: 0, count: 3, blend: ShadeBlend::Opaque, quads: false },
+                    ShadeDraw { vertex: "surface", fragment: "lamp", first: 0, count: 3, blend: ShadeBlend::Additive, quads: false },
                 ]),
             };
             scene.insert_primitive(PaintSurface { order: 0, bounds: rect(2.0, width), content_mask: ContentMask { bounds: rect(3.0, 7.0) }, frame: SurfaceFrame::Paint(Arc::new(picture), 1.0) });

@@ -56,6 +56,8 @@ pub struct ShadeDraw {
     pub first: u32,
     pub count: u32,
     pub blend: ShadeBlend,
+    /// Draw as indexed four-corner quads (`first` and `count` are multiples of four).
+    pub quads: bool,
 }
 
 /// A scene for [`Canvas::shade_scene`].
@@ -65,6 +67,8 @@ pub struct Shading<'a> {
     /// Device pixels to the side of one of the scene's own, which are
     /// hard squares from the middle of the picture out.
     pub pixel: u32,
+    /// Whether the picture needs a depth buffer.
+    pub depth: bool,
     /// What shows where nothing is drawn, in sRGB.
     pub ground: [f32; 3],
     /// Rows that stay the same from frame to frame, given to the GPU once
@@ -82,7 +86,7 @@ pub trait Canvas {
     /// Draw a scene in the device pixels of `r` with the supplied WGSL
     /// program. The caller draws a simpler version on a canvas without it.
     fn shade(&self, r: Rect, shader: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
-        self.shade_scene(r, &Shading { shader, pixel: 1, ground: [0.0; 3], kept: None, data, draws })
+        self.shade_scene(r, &Shading { shader, pixel: 1, depth: true, ground: [0.0; 3], kept: None, data, draws })
     }
     /// The same with larger pixels or with data that stays on the GPU.
     fn shade_scene(&self, _r: Rect, _scene: &Shading) -> bool {

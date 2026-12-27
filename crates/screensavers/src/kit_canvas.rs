@@ -264,9 +264,13 @@ impl Canvas for KitCanvas<'_, '_> {
                     crate::ShadeBlend::Alpha => kit::ShadeBlend::Alpha,
                     crate::ShadeBlend::Additive => kit::ShadeBlend::Additive,
                 },
+                quads: d.quads,
             })
             .collect();
-        self.push(Cmd::Shade(b(rect), Arc::new(kit::ShadePicture { shader: scene.shader, pixel: scene.pixel, ground: scene.ground, kept: scene.kept.cloned(), data: scene.data.into(), draws })));
+        self.push(Cmd::Shade(
+            b(rect),
+            Arc::new(kit::ShadePicture { shader: scene.shader, pixel: scene.pixel, depth: scene.depth, ground: scene.ground, kept: scene.kept.cloned(), data: scene.data.into(), draws }),
+        ));
         true
     }
 

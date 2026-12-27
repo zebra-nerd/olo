@@ -2024,6 +2024,9 @@ pub struct ShadeDraw {
     pub first: u32,
     pub count: u32,
     pub blend: ShadeBlend,
+    /// When true, vertices come in four-corner quads drawn with a shared
+    /// index buffer (`count` and `first` are multiples of four).
+    pub quads: bool,
 }
 
 /// A frame made on the GPU from a program built into the application.
@@ -2035,6 +2038,8 @@ pub struct ShadePicture {
     /// display's resolution, more draws fewer pixels and shows them as
     /// hard squares.
     pub pixel: u32,
+    /// Whether the picture needs a depth buffer. Flat 2D scenes skip it.
+    pub depth: bool,
     /// What it starts as, in sRGB: far cheaper than a draw that paints it.
     pub ground: [f32; 3],
     /// What stays the same from one frame to the next, as b_kept: copied
