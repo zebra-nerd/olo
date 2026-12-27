@@ -12,18 +12,35 @@ mod opening;
 mod plan;
 mod route;
 
-use crate::{Color32, Frame, Info, Module, Opt, Rect, Rng, ShadeBlend, ShadeDraw, Shading, get_text, pos2, vec2};
+use crate::{Color32, Frame, Info, Module, Opt, Options, Rect, Rng, ShadeBlend, ShadeDraw, Shading, get_text, get_usize, pos2, vec2};
 use colours::{Rgb, hex};
 use plan::{ACROSS, Layer, TILE, Tile, WORLD, World};
 use route::{Camera, Event, Journey, Route, Traits, smooth};
 use std::sync::mpsc::{Receiver, channel};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Economic,
+    Normal,
+    Ultra,
+}
+
+impl Mode {
+    fn from_options(o: &Options) -> Mode {
+        match get_usize(o, "mode", 1) {
+            0 => Mode::Economic,
+            2 => Mode::Ultra,
+            _ => Mode::Normal,
+        }
+    }
+}
+
 pub const FACTORY: Info = Info {
     name: "Factory",
     about: "Factory",
-    options: &[Opt::Text { key: "number", label: "Factory number", default: "" }],
+    options: &[Opt::Text { key: "number", label: "Factory number", default: "" }, Opt::Choice { key: "mode", label: "Mode", choices: &["Economic", "Normal", "Ultra"], default: 1 }],
     uses_desktop: false,
-    make: |o, seed| Box::new(Factory::new(get_text(o, "number", "").trim().parse().ok(), seed)),
+    make: |o, seed| Box::new(Factory::new(get_text(o, "number", "").trim().parse().ok(), Mode::from_options(o), seed)),
 };
 
 const LOOP: f64 = 60.0;
@@ -70,6 +87,8 @@ struct Factory {
     rng: Rng,
     /// The number asked for, which stays.
     fixed: Option<u32>,
+    #[allow(dead_code)]
+    mode: Mode,
     show: Show,
     next: Option<Show>,
     /// The journey before this one.
@@ -182,10 +201,10 @@ fn tiles_seen(c: &Camera, height: f64, tiles: &[Tile]) -> Vec<Seen> {
 }
 
 impl Factory {
-    fn new(fixed: Option<u32>, seed: u64) -> Factory {
+    fn new(fixed: Option<u32>, mode: Mode, seed: u64) -> Factory {
         let mut rng = Rng::new(seed);
         let number = fixed.unwrap_or_else(|| (rng.next_u64() >> 32) as u32);
-        Factory { time: 0.0, tick: 0, rng, fixed, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), sparse: false }
+        Factory { time: 0.0, tick: 0, rng, fixed, mode, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), sparse: false }
     }
 
     /// A number whose factory is none of the last two journeys, in another

@@ -1,5 +1,24 @@
-use super::{Factory, LOOP, plan::World, route::*};
+use super::{Factory, LOOP, Mode, plan::World, route::*};
+use crate::Options;
 use std::{collections::BTreeSet, time::Duration};
+
+#[test]
+fn mode_option_falls_back_to_normal() {
+    let parse = |v: Option<&str>| {
+        let mut o = Options::new();
+        if let Some(v) = v {
+            o.insert("mode".into(), v.into());
+        }
+        Mode::from_options(&o)
+    };
+    assert_eq!(parse(None), Mode::Normal);
+    assert_eq!(parse(Some("")), Mode::Normal);
+    assert_eq!(parse(Some("bad")), Mode::Normal);
+    assert_eq!(parse(Some("99")), Mode::Normal);
+    assert_eq!(parse(Some("0")), Mode::Economic);
+    assert_eq!(parse(Some("1")), Mode::Normal);
+    assert_eq!(parse(Some("2")), Mode::Ultra);
+}
 
 /// A number written down brings the same factory back.
 #[test]
@@ -29,43 +48,45 @@ fn a_minute_of_frames_stays_in_its_data() {
     Validator::new(ValidationFlags::all() - ValidationFlags::BINDINGS, Capabilities::empty()).validate(&module).unwrap();
     let mut used = BTreeSet::new();
     let fireworks = (0..).find(|n| Traits::new(*n).event == Event::Fireworks).unwrap();
-    for number in [0, 3, 5, 172, 26, fireworks] {
-        let mut f = Factory::new(Some(number), 1);
-        let world = f.show.coming.recv_timeout(Duration::from_secs(60)).expect("a factory");
-        assert!(world.kept.iter().flatten().all(|v| v.is_finite()));
-        f.show.world = Some(world);
-        for (w, h) in [(1920, 1080), (3840, 2160), (260, 160), (1080, 1920)] {
-            for tick in 0..240 {
-                f.time = tick as f64 * LOOP / 240.0;
-                f.advance(0.0);
-                f.frame(w, h);
-                assert!(f.data.iter().flatten().all(|v| v.is_finite()), "{number} at {}", f.time);
-                let world = f.show.world.as_ref().unwrap();
-                let len = |l: &super::Layer| l.sizes.len() as u32;
-                for d in &f.draws {
-                    let (each, there) = match d.vertex {
-                        "vs_ring" => (1512, world.wheels.1),
-                        "vs_box" => (18, len(&world.boxes)),
-                        "vs_ware" => (18, len(&world.cargo)),
-                        "vs_drum" => (144, len(&world.drums)),
-                        "vs_card" => (6, len(&world.cards)),
-                        "vs_arm" => (90, len(&world.arms)),
-                        "vs_local" => (90, len(&world.locals)),
-                        "vs_glow_local" => (6, len(&world.locals)),
-                        "vs_glow" => (6, world.travellers.1),
-                        "vs_belt" | "vs_belt_far" => (18, len(&world.belts)),
-                        "vs_belt_flat" => (6, len(&world.belts)),
-                        "vs_bay" => (6, len(&world.bays)),
-                        "vs_light" => (6, world.lights.1),
-                        "vs_smoke" => (6, world.puffs.1),
-                        "vs_crowd" => (6, world.crowd.1),
-                        "vs_ink" => (6, f.ink.len() as u32),
-                        _ => (3, u32::MAX / 3),
-                    };
-                    assert!(d.count > 0 && d.first % each == 0 && d.count % each == 0 && d.first + d.count <= each * there, "{number} at {}: {d:?}", f.time);
-                    for name in [d.vertex, d.fragment] {
-                        assert!(module.entry_points.iter().any(|e| e.name == name), "missing {name}");
-                        used.insert(name);
+    for mode in [Mode::Economic, Mode::Normal, Mode::Ultra] {
+        for number in [0, 3, 5, 172, 26, fireworks] {
+            let mut f = Factory::new(Some(number), mode, 1);
+            let world = f.show.coming.recv_timeout(Duration::from_secs(60)).expect("a factory");
+            assert!(world.kept.iter().flatten().all(|v| v.is_finite()));
+            f.show.world = Some(world);
+            for (w, h) in [(1920, 1080), (3840, 2160), (260, 160), (1080, 1920)] {
+                for tick in 0..240 {
+                    f.time = tick as f64 * LOOP / 240.0;
+                    f.advance(0.0);
+                    f.frame(w, h);
+                    assert!(f.data.iter().flatten().all(|v| v.is_finite()), "{number} at {}", f.time);
+                    let world = f.show.world.as_ref().unwrap();
+                    let len = |l: &super::Layer| l.sizes.len() as u32;
+                    for d in &f.draws {
+                        let (each, there) = match d.vertex {
+                            "vs_ring" => (1512, world.wheels.1),
+                            "vs_box" => (18, len(&world.boxes)),
+                            "vs_ware" => (18, len(&world.cargo)),
+                            "vs_drum" => (144, len(&world.drums)),
+                            "vs_card" => (6, len(&world.cards)),
+                            "vs_arm" => (90, len(&world.arms)),
+                            "vs_local" => (90, len(&world.locals)),
+                            "vs_glow_local" => (6, len(&world.locals)),
+                            "vs_glow" => (6, world.travellers.1),
+                            "vs_belt" | "vs_belt_far" => (18, len(&world.belts)),
+                            "vs_belt_flat" => (6, len(&world.belts)),
+                            "vs_bay" => (6, len(&world.bays)),
+                            "vs_light" => (6, world.lights.1),
+                            "vs_smoke" => (6, world.puffs.1),
+                            "vs_crowd" => (6, world.crowd.1),
+                            "vs_ink" => (6, f.ink.len() as u32),
+                            _ => (3, u32::MAX / 3),
+                        };
+                        assert!(d.count > 0 && d.first % each == 0 && d.count % each == 0 && d.first + d.count <= each * there, "{mode:?} {number} at {}: {d:?}", f.time);
+                        for name in [d.vertex, d.fragment] {
+                            assert!(module.entry_points.iter().any(|e| e.name == name), "missing {name}");
+                            used.insert(name);
+                        }
                     }
                 }
             }
