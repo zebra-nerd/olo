@@ -3,9 +3,13 @@
 //! The shader sees pixels relative to the picture even if the window
 //! clips it, moves it, or redraws only part of it.
 
-use crate::{AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, DevicePixels, PaintSurface, PolychromeSprite, ScaledPixels, Scene, ShadeBlend, ShadeDraw, ShadePicture, SurfaceFrame, TileId, size};
+use crate::{
+    AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, DevicePixels, PaintSurface, PolychromeSprite, ScaledPixels, Scene, ShadeBlend, ShadeDraw, ShadePicture, SurfaceFrame, TileId,
+    size,
+};
 use blade_graphics as gpu;
 use blade_util::BufferBelt;
+use std::sync::Arc;
 
 const COLOUR: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
@@ -13,19 +17,34 @@ const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 #[derive(blade_macros::ShaderData)]
 struct Inputs {
     b_scene: gpu::BufferPiece,
+    b_kept: gpu::BufferPiece,
+}
+
+/// The window's own image, for a picture that is all there is under it.
+#[derive(Clone, Copy)]
+pub(super) struct Direct {
+    pub view: gpu::TextureView,
+    pub format: gpu::TextureFormat,
+}
+
+/// A picture's unchanging data on the GPU.
+struct Kept {
+    of: Arc<[[f32; 4]]>,
+    buffer: gpu::Buffer,
+    used: bool,
 }
 
 struct Program {
     source: &'static str,
     shader: gpu::Shader,
-    passes: Vec<(ShadeDraw, gpu::RenderPipeline)>,
+    passes: Vec<(ShadeDraw, gpu::TextureFormat, gpu::RenderPipeline)>,
 }
 
 impl Program {
-    fn prepare(&mut self, gpu: &gpu::Context, draw: ShadeDraw) -> usize {
+    fn prepare(&mut self, gpu: &gpu::Context, draw: ShadeDraw, format: gpu::TextureFormat) -> usize {
         use gpu::ShaderData as _;
         // Counts change with the picture's size and the amount in view.
-        if let Some(i) = self.passes.iter().position(|(d, _)| (d.vertex, d.fragment, d.blend) == (draw.vertex, draw.fragment, draw.blend)) {
+        if let Some(i) = self.passes.iter().position(|(d, f, _)| (d.vertex, d.fragment, d.blend, *f) == (draw.vertex, draw.fragment, draw.blend, format)) {
             return i;
         }
         let blend = match draw.blend {
@@ -47,22 +66,23 @@ impl Program {
                 bias: Default::default(),
             }),
             fragment: Some(self.shader.at(draw.fragment)),
-            color_targets: &[gpu::ColorTargetState { format: COLOUR, blend, write_mask: gpu::ColorWrites::COLOR }],
+            color_targets: &[gpu::ColorTargetState { format, blend, write_mask: gpu::ColorWrites::COLOR }],
             multisample_state: gpu::MultisampleState::default(),
         });
-        self.passes.push((draw, pipeline));
+        self.passes.push((draw, format, pipeline));
         self.passes.len() - 1
     }
 }
 
 pub(super) struct Target {
     extent: gpu::Extent,
-    colour: (gpu::Texture, gpu::TextureView),
+    /// None when the picture goes straight into the window.
+    colour: Option<(gpu::Texture, gpu::TextureView)>,
     depth: (gpu::Texture, gpu::TextureView),
 }
 
 impl Target {
-    fn new(gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, extent: gpu::Extent) -> Self {
+    fn new(gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, extent: gpu::Extent, direct: bool) -> Self {
         let mut make = |name, format, usage| {
             let texture = gpu.create_texture(gpu::TextureDesc {
                 name,
@@ -79,11 +99,11 @@ impl Target {
             let view = gpu.create_texture_view(texture, gpu::TextureViewDesc { name, format, dimension: gpu::ViewDimension::D2, subresources: &Default::default() });
             (texture, view)
         };
-        Self { extent, colour: make("picture", COLOUR, gpu::TextureUsage::RESOURCE), depth: make("picture depth", DEPTH, gpu::TextureUsage::empty()) }
+        Self { extent, colour: (!direct).then(|| make("picture", COLOUR, gpu::TextureUsage::RESOURCE)), depth: make("picture depth", DEPTH, gpu::TextureUsage::empty()) }
     }
 
     pub(super) fn destroy(self, gpu: &gpu::Context) {
-        for (texture, view) in [self.colour, self.depth] {
+        for (texture, view) in self.colour.into_iter().chain([self.depth]) {
             gpu.destroy_texture_view(view);
             gpu.destroy_texture(texture);
         }
@@ -117,7 +137,7 @@ impl Target {
             corner_radii: Default::default(),
             tile,
         };
-        (self.colour.1, sprite)
+        (self.colour.expect("a picture with a texture of its own").1, sprite)
     }
 }
 
@@ -129,50 +149,91 @@ pub(super) struct Pictures {
     pub(super) targets: Vec<Target>,
     pub(super) retired: Vec<Target>,
     order: Vec<usize>,
+    kept: Vec<Kept>,
+    let_go: Vec<gpu::Buffer>,
 }
 
 impl Pictures {
-    pub(super) fn prepare(&mut self, scene: &Scene, gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt) {
+    pub(super) fn prepare(&mut self, scene: &Scene, gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt, mut direct: Option<Direct>) {
         let mut slot = 0;
         for surface in &scene.surfaces {
             if let SurfaceFrame::Paint(picture, _) = &surface.frame {
                 let [width, height] = [surface.bounds.size.width, surface.bounds.size.height].map(|v| (v.0 as u32).div_ceil(picture.pixel.max(1)));
                 let extent = gpu::Extent { width, height, depth: 1 };
+                // (Only ever the first: what is under everything else.)
+                let direct = direct.take();
                 if slot == self.targets.len() {
-                    self.targets.push(Target::new(gpu, encoder, extent));
-                } else if self.targets[slot].extent != extent {
-                    self.retired.push(std::mem::replace(&mut self.targets[slot], Target::new(gpu, encoder, extent)));
+                    self.targets.push(Target::new(gpu, encoder, extent, direct.is_some()));
+                } else if self.targets[slot].extent != extent || self.targets[slot].colour.is_some() == direct.is_some() {
+                    self.retired.push(std::mem::replace(&mut self.targets[slot], Target::new(gpu, encoder, extent, direct.is_some())));
                 }
-                self.draw(gpu, encoder, belt, picture, slot);
+                self.draw(gpu, encoder, belt, picture, slot, direct);
                 slot += 1;
             }
         }
         self.retired.extend(self.targets.drain(slot..));
+        let let_go = &mut self.let_go;
+        self.kept.retain_mut(|k| {
+            if !std::mem::take(&mut k.used) {
+                let_go.push(k.buffer);
+                return false;
+            }
+            true
+        });
     }
 
-    fn draw(&mut self, gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt, picture: &ShadePicture, slot: usize) {
+    /// Where a picture's unchanging data is on the GPU, copied there the
+    /// first time.
+    fn keep(&mut self, gpu: &gpu::Context, of: &Arc<[[f32; 4]]>) -> gpu::BufferPiece {
+        let i = self.kept.iter().position(|k| Arc::ptr_eq(&k.of, of)).unwrap_or_else(|| {
+            let size = std::mem::size_of_val::<[[f32; 4]]>(of);
+            let buffer = gpu.create_buffer(gpu::BufferDesc { name: "kept", size: size as u64, memory: gpu::Memory::Shared });
+            // SAFETY: a new buffer of this many bytes, that the GPU hasn't seen.
+            unsafe { std::ptr::copy_nonoverlapping(of.as_ptr().cast::<u8>(), buffer.data(), size) };
+            gpu.sync_buffer(buffer);
+            self.kept.push(Kept { of: of.clone(), buffer, used: true });
+            self.kept.len() - 1
+        });
+        self.kept[i].used = true;
+        self.kept[i].buffer.into()
+    }
+
+    fn draw(&mut self, gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt, picture: &ShadePicture, slot: usize, direct: Option<Direct>) {
         let index = self.programs.iter().position(|p| std::ptr::eq(p.source, picture.shader)).unwrap_or_else(|| {
             let shader = gpu.create_shader(gpu::ShaderDesc { source: picture.shader });
             self.programs.push(Program { source: picture.shader, shader, passes: Vec::new() });
             self.programs.len() - 1
         });
+        // SAFETY: a nonempty slice of four-float rows with no padding.
+        let data = unsafe { belt.alloc_typed(&picture.data, gpu) };
+        let kept = picture.kept.as_ref().filter(|k| !k.is_empty()).map_or(data, |k| self.keep(gpu, k));
+        let target = &self.targets[slot];
+        let (view, format) = match (direct, &target.colour) {
+            (Some(d), _) => (d.view, d.format),
+            (None, Some(own)) => (own.1, COLOUR),
+            (None, None) => return,
+        };
         let program = &mut self.programs[index];
         self.order.clear();
-        self.order.extend(picture.draws.iter().map(|&d| program.prepare(gpu, d)));
-        let target = &self.targets[slot];
+        self.order.extend(picture.draws.iter().map(|&d| program.prepare(gpu, d, format)));
+        let [r, g, b] = picture.ground;
         let mut pass = encoder.render(
             "shaded picture",
             gpu::RenderTargetSet {
-                colors: &[gpu::RenderTarget { view: target.colour.1, init_op: gpu::InitOp::Clear(gpu::TextureColor::OpaqueBlack), finish_op: gpu::FinishOp::Store }],
+                colors: &[gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::Custom([r, g, b, 1.0])), finish_op: gpu::FinishOp::Store }],
                 depth_stencil: Some(gpu::RenderTarget { view: target.depth.1, init_op: gpu::InitOp::Clear(gpu::TextureColor::White), finish_op: gpu::FinishOp::Discard }),
             },
         );
-        // SAFETY: a nonempty slice of four-float rows with no padding.
-        let data = unsafe { belt.alloc_typed(&picture.data, gpu) };
-        for (&index, draw) in self.order.iter().zip(&picture.draws) {
-            let mut draw_pass = pass.with(&program.passes[index].1);
-            draw_pass.bind(0, &Inputs { b_scene: data });
-            draw_pass.draw(0, draw.count, 0, 1);
+        let mut at = 0;
+        while at < self.order.len() {
+            let index = self.order[at];
+            let mut draw_pass = pass.with(&program.passes[index].2);
+            draw_pass.bind(0, &Inputs { b_scene: data, b_kept: kept });
+            while self.order.get(at) == Some(&index) {
+                let draw = &picture.draws[at];
+                draw_pass.draw(draw.first, draw.count, 0, 1);
+                at += 1;
+            }
         }
     }
 
@@ -180,13 +241,17 @@ impl Pictures {
         for target in self.retired.drain(..) {
             target.destroy(gpu);
         }
+        for buffer in self.let_go.drain(..) {
+            gpu.destroy_buffer(buffer);
+        }
     }
 
     pub(super) fn destroy(&mut self, gpu: &gpu::Context) {
         self.retired.append(&mut self.targets);
+        self.let_go.extend(self.kept.drain(..).map(|k| k.buffer));
         self.release(gpu);
         for mut program in self.programs.drain(..) {
-            for (_, pipeline) in &mut program.passes {
+            for (_, _, pipeline) in &mut program.passes {
                 gpu.destroy_render_pipeline(pipeline);
             }
         }

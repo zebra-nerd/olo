@@ -18,6 +18,11 @@ impl Module for Show {
         self.clock.is_some() || self.module.animates()
     }
 
+    fn rests(&self) -> f64 {
+        // (The time drifts across the picture.)
+        if self.clock.is_some() { self.module.rests().min(1.0 / 95.0) } else { self.module.rests() }
+    }
+
     fn draw(&mut self, f: &Frame) {
         self.module.draw(f);
         let opacity = self.module.opacity();

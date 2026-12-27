@@ -761,6 +761,8 @@ fn map_border_color(border_color: crate::TextureColor) -> vk::BorderColor {
         crate::TextureColor::TransparentBlack => vk::BorderColor::FLOAT_TRANSPARENT_BLACK,
         crate::TextureColor::OpaqueBlack => vk::BorderColor::FLOAT_OPAQUE_BLACK,
         crate::TextureColor::White => vk::BorderColor::FLOAT_OPAQUE_WHITE,
+        // (Borders are only ever one of the three above.)
+        crate::TextureColor::Custom(_) => vk::BorderColor::FLOAT_OPAQUE_BLACK,
     }
 }
 

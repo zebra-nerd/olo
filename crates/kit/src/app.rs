@@ -36,6 +36,8 @@ pub struct WindowOptions {
     pub max_size: Option<(f32, f32)>,
     /// Paint the panel colour behind the content (most windows want it).
     pub panel: bool,
+    /// Its content paints all of it, with nothing to see through.
+    pub covers: bool,
     /// A utility window (a small tool such as DeskCalc) that floats over
     /// auto-tiled windows rather than taking a tile (the xdg-toplevel-tag
     /// `floating`).
@@ -99,6 +101,7 @@ impl WindowOptions {
             min_size: None,
             max_size: None,
             panel: true,
+            covers: false,
             floating: false,
             layer: None,
             dialog: None,
@@ -180,6 +183,15 @@ impl WindowOptions {
     /// Without the panel colour behind it (an overlay draws all of it).
     pub fn no_panel(mut self) -> Self {
         self.panel = false;
+        self
+    }
+
+    /// No panel, and nothing under it shows either: its content paints the
+    /// whole of it, each frame. app_server then draws nothing beneath and
+    /// blends nothing.
+    pub fn covers(mut self) -> Self {
+        self.panel = false;
+        self.covers = true;
         self
     }
 
@@ -333,7 +345,7 @@ impl WindowOptions {
             session_lock_output: self.lock_output,
             // A layer that draws no panel (an overlay drawing its own
             // panel, the command palette's) shows what's under it.
-            background: if self.layer.is_some() && !self.panel { olo_interface::WindowBackgroundAppearance::Transparent } else { olo_interface::WindowBackgroundAppearance::Opaque },
+            background: if self.layer.is_some() && !self.panel && !self.covers { olo_interface::WindowBackgroundAppearance::Transparent } else { olo_interface::WindowBackgroundAppearance::Opaque },
             fullscreen: self.fullscreen,
             resizable: !self.fixed,
             focus: self.layer.as_ref().is_none_or(|l| l.keyboard != olo_interface::LayerKeyboard::None),

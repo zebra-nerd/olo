@@ -1,8 +1,8 @@
 // Doing `if let` gives you nice scoping with passes/encoders
 #![allow(irrefutable_let_patterns)]
 
+use super::pictures::{Direct, Pictures, Target};
 use super::{BladeAtlas, BladeContext, blade_context::PipelineCache};
-use super::pictures::{Pictures, Target};
 use crate::{
     Background, Bounds, DevicePixels, GpuSpecs, ImageTriangle, MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Sector, Segment, Shadow, Size, Underline,
 };
@@ -139,6 +139,12 @@ struct ShaderPolySpritesData {
     b_poly_sprites: gpu::BufferPiece,
 }
 
+/// Whether a picture covers a window of this many device pixels.
+fn fills(surface: &crate::PaintSurface, width: u32, height: u32) -> bool {
+    let shown = surface.bounds.intersect(&surface.content_mask.bounds);
+    shown.origin.x.0 <= 0.0 && shown.origin.y.0 <= 0.0 && shown.right().0 >= width as f32 && shown.bottom().0 >= height as f32
+}
+
 fn shaded_sprite(
     target: &Target,
     surface: &crate::PaintSurface,
@@ -197,6 +203,8 @@ pub(super) struct BladePipelines {
     sectors: gpu::RenderPipeline,
     mono_sprites: gpu::RenderPipeline,
     poly_sprites: gpu::RenderPipeline,
+    /// An opaque picture over the whole window.
+    pictures: gpu::RenderPipeline,
     image_triangles: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
 }
@@ -360,6 +368,19 @@ impl BladePipelines {
                     multisample_state: gpu::MultisampleState::default(),
                 })
             });
+            let pictures = s.spawn(move || {
+                gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                    name: "pictures",
+                    data_layouts: &[&ShaderPolySpritesData::layout()],
+                    vertex: shader.at("vs_poly_sprite"),
+                    vertex_fetches: &[],
+                    primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                    depth_stencil: None,
+                    fragment: Some(shader.at("fs_picture")),
+                    color_targets: &[gpu::ColorTargetState { format: surface_info.format, blend: None, write_mask: gpu::ColorWrites::default() }],
+                    multisample_state: gpu::MultisampleState::default(),
+                })
+            });
             let image_triangles = s.spawn(move || {
                 gpu.create_render_pipeline(gpu::RenderPipelineDesc {
                     name: "image-triangles",
@@ -397,6 +418,7 @@ impl BladePipelines {
                 sectors: made(sectors),
                 mono_sprites: made(mono_sprites),
                 poly_sprites: made(poly_sprites),
+                pictures: made(pictures),
                 image_triangles: made(image_triangles),
                 surfaces: made(surfaces),
             }
@@ -1221,7 +1243,6 @@ impl BladeRenderer {
         }
         self.atlas.before_frame(&mut self.command_encoder);
         self.upload_yuv(scene);
-        self.pictures.prepare(scene, &self.gpu, &mut self.command_encoder, &mut self.instance_belt);
 
         // Each part has its own scissor. They don't overlap, so nothing
         // is blended twice.
@@ -1247,6 +1268,21 @@ impl BladeRenderer {
             None => self.command_encoder.init_texture(frame.texture()),
         }
 
+        // A picture that is all there is under the window's things needs
+        // no texture of its own at the display's resolution, and none of
+        // what a sprite does. (Its colours are sRGB's.)
+        let (width, height) = (self.surface_config.size.width, self.surface_config.size.height);
+        let redrawn = scissor.as_ref().is_none_or(|rects| rects.iter().any(|r| r.x <= 0 && r.y <= 0 && r.w >= width && r.h >= height));
+        let under = match scene.batches().next() {
+            Some(PrimitiveBatch::Surfaces([first, ..])) if redrawn && self.gamut == crate::Gamut::Srgb && fills(first, width, height) => match &first.frame {
+                crate::SurfaceFrame::Paint(picture, 1.0) => Some(picture.pixel),
+                _ => None,
+            },
+            _ => None,
+        };
+        let direct = (under == Some(1)).then(|| Direct { view: frame.texture_view(), format: self.surface.info().format });
+        self.pictures.prepare(scene, &self.gpu, &mut self.command_encoder, &mut self.instance_belt, direct);
+
         let globals = GlobalParams {
             viewport_size: [self.surface_config.size.width as f32, self.surface_config.size.height as f32],
             premultiplied_alpha: match self.surface.info().alpha {
@@ -1266,13 +1302,18 @@ impl BladeRenderer {
             gpu::RenderTargetSet {
                 colors: &[gpu::RenderTarget {
                     view: frame.texture_view(),
-                    init_op: if scissor.is_some() { gpu::InitOp::Load } else { gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack) },
+                    init_op: match under {
+                        Some(1) => gpu::InitOp::Load,
+                        Some(_) => gpu::InitOp::DontCare,
+                        None if scissor.is_some() => gpu::InitOp::Load,
+                        None => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                    },
                     finish_op: gpu::FinishOp::Store,
                 }],
                 depth_stencil: None,
             },
         );
-        if let Some(rects) = &scissor {
+        if let Some(rects) = scissor.as_ref().filter(|_| under.is_none()) {
             // What changed starts afresh, as a whole frame's clear would
             // have it; nothing outside it is touched.
             for rect in rects.iter().filter(|r| r.w > 0 && r.h > 0) {
@@ -1407,7 +1448,11 @@ impl BladeRenderer {
                             crate::SurfaceFrame::Paint(picture, opacity) => {
                                 let target = &self.pictures.targets[next_picture];
                                 next_picture += 1;
-                                let mut draw = pass.with(&self.pipelines.poly_sprites);
+                                let first = next_picture == 1;
+                                if first && direct.is_some() {
+                                    continue;
+                                }
+                                let mut draw = pass.with(if first && under.is_some() { &self.pipelines.pictures } else { &self.pipelines.poly_sprites });
                                 draw.bind(0, &shaded_sprite(target, surface, picture.pixel, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
                                 each_part!(draw, draw.draw(0, 4, 0, 1));
                             }
@@ -1636,10 +1681,12 @@ mod tests {
             let picture = ShadePicture {
                 shader: SHADER,
                 pixel: 1,
+                kept: None,
+                ground: [0.0; 3],
                 data: Box::new([[red, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]),
                 draws: Box::new([
-                    ShadeDraw { vertex: "surface", fragment: "paint", count: 3, blend: ShadeBlend::Opaque },
-                    ShadeDraw { vertex: "surface", fragment: "lamp", count: 3, blend: ShadeBlend::Additive },
+                    ShadeDraw { vertex: "surface", fragment: "paint", first: 0, count: 3, blend: ShadeBlend::Opaque },
+                    ShadeDraw { vertex: "surface", fragment: "lamp", first: 0, count: 3, blend: ShadeBlend::Additive },
                 ]),
             };
             scene.insert_primitive(PaintSurface { order: 0, bounds: rect(2.0, width), content_mask: ContentMask { bounds: rect(3.0, 7.0) }, frame: SurfaceFrame::Paint(Arc::new(picture), 1.0) });
@@ -1812,7 +1859,7 @@ impl OffscreenRenderer {
         encoder.start();
         self.atlas.before_frame(&mut encoder);
         encoder.init_texture(texture);
-        self.pictures.prepare(scene, &gpu, &mut encoder, &mut self.instance_belt);
+        self.pictures.prepare(scene, &gpu, &mut encoder, &mut self.instance_belt, None);
         if let Some(paths) = paths {
             encoder.init_texture(paths.texture);
             if let Some((msaa, _)) = paths.msaa {

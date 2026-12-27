@@ -18051,13 +18051,13 @@ USB brightness control on every display (all starting full) and only log
 
 ## The screen saver (crates/screensavers, apps/screensaver, app_server saver.rs)
 
-Preferences ▸ Screen Saver ▸ Modules lists fourteen choices. A new
+Preferences ▸ Screen Saver ▸ Modules lists fifteen choices. A new
 desktop starts with **Night Shift**. An upgrade keeps the saved choice,
 including SuperString, and the original name Olo selects Orrery.
 Blackness, BuyNow, Flip, Icons, Lens, Lissart, Message, Spiral, Spots,
 StringTheme and SuperString come from the R5 list.
 
-**Show the time** follows the person across all fourteen modules.
+**Show the time** follows the person across all fifteen modules.
 `ScreenSaverSettings::module_options` passes `show_time` alongside
 the selected module's options to both the preview and the full-screen
 program. `clock_face.rs` draws the time and date in the person's format.
@@ -18089,6 +18089,39 @@ rows and a list of draws. Blade keeps the picture's depth buffer
 separate from the window. The picture goes through the usual clip and
 opacity when composited. The renderer reuses the pipelines and targets.
 A canvas without shaders draws the same motion using simpler shapes.
+
+**Factory** tells a story a minute long. A line folds into a square, the
+square wakes up as an agent, and it divides until an army draws the plan
+of a factory, which stands up in pixel art. The roofs and the people end
+as the Olo mark. A number decides a factory's layout, colours, event and
+journey (`factory/route.rs`: down an avenue, through a canyon, round a
+spire, over to a wheel), and `factory/plan.rs` builds it on a thread.
+The order of its random draws is part of the format: the same number is
+the same factory. No journey comes back within three. Leave **Factory
+number** empty for a new one each minute. The camera's way is known
+before anything is built, and nothing is built in it.
+
+`Canvas::shade_scene` is `shade` with the means to be cheap, all of which
+Factory uses. `pixel` draws the scene that many times smaller and
+enlarges it in hard squares from the middle. `kept` is data that stays
+the same from frame to frame: it goes to the GPU once, and each draw
+takes a stretch of it (`ShadeDraw::first`). `ground` is what the picture
+starts as; a triangle that paints one colour over a 4K screen costs
+2 ms, and this next to nothing. A module says in `rests` how long its picture
+holds still.
+
+A picture over a whole window needs no more than itself. At the
+display's resolution it is drawn straight into the window's image, and
+with larger pixels it is copied there without blending. The saver's
+window is opaque (`WindowOptions::covers`), so app_server draws nothing
+under it.
+
+Factory's opening is a few rectangles, so they are the window's own and
+only what moves is drawn again. Measured over the whole minute on an
+Intel laptop GPU in release, against the same pictures without any of
+this, the saver keeps the GPU busy 10 % of the time instead of 23 % at
+1920×1080, and 20 % instead of 45 % at 3840×2160. app_server's share
+goes from 7 % to 3 % and from 22 % to 12 %.
 
 **Orrery**, contributed in pull request #100, lights
 three blue and gold rings over a dark ground. Turn on the clock and

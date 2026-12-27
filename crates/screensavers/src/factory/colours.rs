@@ -22,6 +22,9 @@ pub const GOLD: u32 = 0xffc700;
 
 pub const SWATCHES: usize = 28;
 
+/// Steps to each side of the table of nearest colours.
+const STEPS: usize = 32;
+
 /// The colours the pixels of the 3D take. `closing`: the mark is landing,
 /// and needs its amber.
 pub fn swatches(tr: &Traits, closing: bool) -> [Rgb; SWATCHES] {
@@ -58,4 +61,16 @@ pub fn swatches(tr: &Traits, closing: bool) -> [Rgb; SWATCHES] {
         freight,
         [1.0; 3],
     ]
+}
+
+/// Which swatch is nearest to each of 32 × 32 × 32 colours, sixteen to a
+/// row: four to a number, five bits each, so it stays a whole number that
+/// a float holds. Looking one up costs the same however many there are.
+pub fn nearest(swatches: &[Rgb; SWATCHES]) -> Vec<[f32; 4]> {
+    let of = |i: usize| -> u32 {
+        let c = [i % STEPS, i / STEPS % STEPS, i / STEPS / STEPS].map(|v| (v as f32 + 0.5) / STEPS as f32);
+        let far = |s: &Rgb| (1.2 * (c[0] - s[0])).powi(2) + (1.6 * (c[1] - s[1])).powi(2) + (c[2] - s[2]).powi(2);
+        (0..SWATCHES).min_by(|a, b| far(&swatches[*a]).total_cmp(&far(&swatches[*b]))).unwrap_or(0) as u32
+    };
+    (0..STEPS.pow(3) / 16).map(|row| std::array::from_fn(|n| (0..4).fold(0, |v, i| v | of(row * 16 + n * 4 + i) << (5 * i)) as f32)).collect()
 }

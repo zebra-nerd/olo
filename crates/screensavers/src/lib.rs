@@ -12,7 +12,7 @@
 use std::{
     any::Any,
     collections::BTreeMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 mod basic;
@@ -52,8 +52,27 @@ pub enum ShadeBlend {
 pub struct ShadeDraw {
     pub vertex: &'static str,
     pub fragment: &'static str,
+    /// The first `vertex_index`.
+    pub first: u32,
     pub count: u32,
     pub blend: ShadeBlend,
+}
+
+/// A scene for [`Canvas::shade_scene`].
+#[derive(Clone, Copy)]
+pub struct Shading<'a> {
+    pub shader: &'static str,
+    /// Device pixels to the side of one of the scene's own, which are
+    /// hard squares from the middle of the picture out.
+    pub pixel: u32,
+    /// What shows where nothing is drawn, in sRGB.
+    pub ground: [f32; 3],
+    /// Rows that stay the same from frame to frame, given to the GPU once
+    /// (b_kept).
+    pub kept: Option<&'a Arc<[[f32; 4]]>>,
+    /// This frame's own rows (b_scene).
+    pub data: &'a [[f32; 4]],
+    pub draws: &'a [ShadeDraw],
 }
 
 /// What a module draws with: a toolkit's painter, clipped to the frame.
@@ -63,11 +82,10 @@ pub trait Canvas {
     /// Draw a scene in the device pixels of `r` with the supplied WGSL
     /// program. The caller draws a simpler version on a canvas without it.
     fn shade(&self, r: Rect, shader: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
-        self.shade_pixels(r, 1, shader, data, draws)
+        self.shade_scene(r, &Shading { shader, pixel: 1, ground: [0.0; 3], kept: None, data, draws })
     }
-    /// The same with larger pixels: hard squares of `pixel` device pixels
-    /// to a side, from the middle of `r` out.
-    fn shade_pixels(&self, _r: Rect, _pixel: u32, _shader: &'static str, _data: &[[f32; 4]], _draws: &[ShadeDraw]) -> bool {
+    /// The same with larger pixels or with data that stays on the GPU.
+    fn shade_scene(&self, _r: Rect, _scene: &Shading) -> bool {
         false
     }
     fn rect_filled(&self, r: Rect, radius: f32, color: Color32);
@@ -192,6 +210,11 @@ pub trait Module: Send {
     /// settings change. Also true while waiting for an image to load.
     fn animates(&self) -> bool {
         true
+    }
+    /// Seconds from the last frame until the picture looks different, for
+    /// one that animates: 0 for the display's next frame.
+    fn rests(&self) -> f64 {
+        0.0
     }
     /// Fade the picture and the time in together.
     fn opacity(&self) -> f32 {
@@ -380,14 +403,14 @@ mod tests {
     struct Count(std::cell::Cell<usize>, std::cell::RefCell<Vec<Shaded>>, std::cell::RefCell<Vec<String>>, bool, f32);
 
     impl Canvas for Count {
-        fn shade_pixels(&self, _: Rect, _: u32, source: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
+        fn shade_scene(&self, _: Rect, &Shading { shader: source, kept, data, draws, .. }: &Shading) -> bool {
             // A broken shader would take down both Preferences and the
             // full screen saver. Validate as Blade does before binding.
             use naga::{
                 ShaderStage,
                 valid::{Capabilities, ValidationFlags, Validator},
             };
-            assert!(data.iter().flatten().all(|f| f.is_finite()));
+            assert!(data.iter().chain(kept.into_iter().flat_map(|k| k.iter())).flatten().all(|f| f.is_finite()));
             let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
             Validator::new(ValidationFlags::all() - ValidationFlags::BINDINGS, Capabilities::empty()).validate(&module).unwrap();
             for d in draws {

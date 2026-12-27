@@ -12,9 +12,9 @@ mod opening;
 mod plan;
 mod route;
 
-use crate::{Clock, Color32, Frame, Info, Module, Opt, Rect, Rng, ShadeBlend, ShadeDraw, get_text, pos2, vec2};
+use crate::{Color32, Frame, Info, Module, Opt, Rect, Rng, ShadeBlend, ShadeDraw, Shading, get_text, pos2, vec2};
 use colours::{Rgb, hex};
-use plan::{ACROSS, Layer, TILE, WORLD, World};
+use plan::{ACROSS, Layer, TILE, Tile, WORLD, World};
 use route::{Camera, Event, Journey, Route, Traits, smooth};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -26,15 +26,20 @@ pub const FACTORY: Info = Info {
     make: |o, seed| Box::new(Factory::new(get_text(o, "number", "").trim().parse().ok(), seed)),
 };
 
+const LOOP: f64 = 60.0;
 const TICKS: usize = 60 * 60;
 /// When the plan stands up.
 const TILT: f64 = 26.0;
+/// The most rectangles worth drawing one by one.
+const FEW: usize = 256;
 /// The most agents walking the avenues.
 const ARMY: usize = 9000;
 /// The first rows of the shader's data, before the instances.
 const HEADER: usize = 62;
 /// Where the instances of each kind start is written from this row on.
 const BASES: usize = 54;
+/// The rows of the small pictures the thresholds of detail are for.
+const ROWS: f64 = 256.0;
 
 /// A minute's show. What needs no plan can start before it is made.
 struct Show {
@@ -59,7 +64,8 @@ impl Show {
 }
 
 struct Factory {
-    clock: Clock,
+    /// Seconds into the show.
+    time: f64,
     tick: usize,
     rng: Rng,
     /// The number asked for, which stays.
@@ -71,6 +77,8 @@ struct Factory {
     data: Vec<[f32; 4]>,
     draws: Vec<ShadeDraw>,
     ink: Vec<opening::Ink>,
+    /// The ink is all there is, and little enough to be the window's own.
+    sparse: bool,
 }
 
 /// A tile in view, and the pixels a unit takes at its nearest point.
@@ -79,7 +87,8 @@ struct Seen {
     scale: f64,
 }
 
-/// The kinds of instance, in the order the shader looks up their rows.
+/// The kinds of instance, in the order the shader looks up their rows:
+/// kept ones, then this frame's.
 #[derive(Clone, Copy)]
 enum Of {
     Box,
@@ -87,19 +96,18 @@ enum Of {
     Drum,
     Card,
     Belt,
-    BeltFar,
-    BeltFlat,
     Ware,
     Arm,
-    Agent,
-    Shadow,
-    Glow,
-    Courier,
+    Local,
+    Traveller,
     Light,
     Smoke,
-    Ink,
     Bay,
     Crowd,
+    Nearest,
+    Courier,
+    Ink,
+    Near,
 }
 
 /// The parts of the courier: middle and half its size, its paint (yellow,
@@ -141,16 +149,17 @@ fn blackout(t: f64, event: Event) -> f64 {
 }
 
 /// The tiles in view, the nearest first: what they hide costs nothing.
-fn tiles_seen(c: &Camera, height: f64) -> Vec<Seen> {
+fn tiles_seen(c: &Camera, height: f64, tiles: &[Tile]) -> Vec<Seen> {
     let mut seen = Vec::new();
     let near = |v: f64, lo: f64, hi: f64| (lo - v).max(0.0).max(v - hi);
-    for tile in 0..ACROSS * ACROSS {
+    for (tile, holds) in tiles.iter().enumerate() {
         let x = TILE * (tile % ACROSS) as f64 - WORLD;
         let z = TILE * (tile / ACROSS) as f64 - WORLD;
-        let ([x0, x1], [z0, z1]) = ([x - 4.0, x + TILE + 4.0], [z - 4.0, z + TILE + 4.0]);
+        let around = |m: f64| ([x - m, x + TILE + m], [z - m, z + TILE + m]);
+        let ([x0, x1], [z0, z1]) = around(holds.over.max(0.0) + 0.5);
         let mut out = [0; 5];
         for i in 0..8 {
-            let [x, y, w] = c.place([if i & 1 == 0 { x0 } else { x1 }, if i & 2 == 0 { 0.0 } else { 34.0 }, if i & 4 == 0 { z0 } else { z1 }]);
+            let [x, y, w] = c.place([if i & 1 == 0 { x0 } else { x1 }, if i & 2 == 0 { -0.2 } else { holds.high + 0.5 }, if i & 4 == 0 { z0 } else { z1 }]);
             for (n, is) in out.iter_mut().zip([x < -w, x > w, y < -w, y > w, w < c.near]) {
                 *n += u32::from(is);
             }
@@ -159,6 +168,7 @@ fn tiles_seen(c: &Camera, height: f64) -> Vec<Seen> {
             continue;
         }
         let [ex, ey, ez] = c.eye;
+        let ([x0, x1], [z0, z1]) = around(4.0);
         let (dx, dy, dz) = (near(ex, x0, x1), (ey - 5.0).max(0.0), near(ez, z0, z1));
         let d = if c.deep == 0.0 { c.far } else { (dx * dx + dy * dy + dz * dz).sqrt().max(1.0) };
         // Farther than the last visible haze, all is sunk in blue.
@@ -175,7 +185,7 @@ impl Factory {
     fn new(fixed: Option<u32>, seed: u64) -> Factory {
         let mut rng = Rng::new(seed);
         let number = fixed.unwrap_or_else(|| (rng.next_u64() >> 32) as u32);
-        Factory { clock: Clock::new(), tick: 0, rng, fixed, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new() }
+        Factory { time: 0.0, tick: 0, rng, fixed, show: Show::new(number), next: None, last: None, data: Vec::new(), draws: Vec::new(), ink: Vec::new(), sparse: false }
     }
 
     /// A number whose factory is none of the last two journeys, in another
@@ -194,84 +204,99 @@ impl Factory {
     }
 
     fn advance(&mut self, dt: f32) {
-        self.tick += self.clock.steps(dt);
-        if self.tick >= TICKS {
-            self.tick %= TICKS;
+        // (A second at most: a rest, not a night with the lid closed.)
+        self.time += f64::from(dt.clamp(0.0, 1.2));
+        if self.time >= LOOP {
+            self.time %= LOOP;
             if let Some(next) = self.next.take() {
                 self.last = Some(self.show.traits.journey);
                 self.show = next;
             }
         }
+        self.tick = ((self.time * 60.0) as usize).min(TICKS - 1);
         if self.show.world.is_none()
             && let Ok(world) = self.show.coming.try_recv()
         {
             self.show.world = Some(world);
         }
-        if self.fixed.is_none() && self.next.is_none() && self.show.world.is_some() {
+        // Only as this one ends, so there are hardly ever two.
+        if self.fixed.is_none() && self.next.is_none() && self.time > 55.0 {
             let number = self.another();
             self.next = Some(Show::new(number));
         }
     }
 
+    fn put(&mut self, vertex: &'static str, fragment: &'static str, first: u32, count: u32, blend: ShadeBlend) {
+        if count == 0 {
+            return;
+        }
+        // Stretches that follow each other are one.
+        if let Some(d) = self.draws.last_mut()
+            && (d.vertex, d.fragment, d.blend, d.first + d.count) == (vertex, fragment, blend, first)
+        {
+            d.count += count;
+            return;
+        }
+        self.draws.push(ShadeDraw { vertex, fragment, first, count, blend });
+    }
+
     /// The instances of `layer` in the tiles seen at a scale in `within`
-    /// that are at least `least` pixels. Their first row and how many.
-    fn tiles(&mut self, layer: fn(&World) -> &Layer, seen: &[Seen], within: std::ops::Range<f64>, least: f64) -> (usize, u32) {
-        let first = self.data.len();
-        let Some(world) = &self.show.world else { return (first, 0) };
-        let layer = layer(world);
+    /// that are at least `least` pixels, each of `vertices`.
+    #[allow(clippy::too_many_arguments)]
+    fn tiles(&mut self, layer: fn(&World) -> &Layer, seen: &[Seen], within: std::ops::Range<f64>, least: f64, [vertex, fragment]: [&'static str; 2], vertices: u32, blend: ShadeBlend) {
+        let Some(world) = self.show.world.take() else { return };
+        let layer = layer(&world);
         for s in seen.iter().filter(|s| within.contains(&s.scale)) {
             let (from, count) = layer.tiles[s.tile];
             let sizes = &layer.sizes[from as usize..(from + count) as usize];
-            let n = if least > 0.0 { sizes.partition_point(|v| *v as f64 * s.scale >= least) } else { sizes.len() };
-            let start = from as usize * layer.rows;
-            self.data.extend_from_slice(&layer.data[start..start + n * layer.rows]);
+            let n = if least > 0.0 { sizes.partition_point(|v| *v as f64 * s.scale >= least) as u32 } else { count };
+            self.put(vertex, fragment, from * vertices, n * vertices, blend);
         }
-        (first, ((self.data.len() - first) / layer.rows) as u32)
-    }
-
-    fn all(&mut self, of: fn(&World) -> &[[f32; 4]], rows: usize) -> (usize, u32) {
-        let first = self.data.len();
-        if let Some(world) = &self.show.world {
-            self.data.extend_from_slice(of(world));
-        }
-        (first, ((self.data.len() - first) / rows) as u32)
+        self.show.world = Some(world);
     }
 
     /// Those who travel are looked up one by one: a body for the near ones,
-    /// a dot for the rest.
+    /// a dot for the rest. Writes down which are near, four to a row.
     fn travellers(&mut self, t: f64, c: &Camera, height: f64, body: f64) -> u32 {
         let Some(world) = &self.show.world else { return 0 };
         let big = if world.traits.event == Event::Giant { 18.0 } else { 1.0 };
         if height / (2.0 * c.half) * big <= 0.7 * body {
             return 0;
         }
+        let (first, count) = world.travellers;
         let mut n = 0;
-        for a in world.agents[world.local * 4..].chunks_exact(4).take(world.fixed - world.local + ARMY) {
-            let [a0, a1, a2, _] = [0, 1, 2, 3].map(|i| a[i].map(f64::from));
+        for (i, a) in world.kept[first as usize..(first + count * 4) as usize].as_chunks::<4>().0.iter().enumerate() {
+            let [a0, a1, a2] = [0, 1, 2].map(|i| a[i].map(f64::from));
             if t < a1[0] || t >= a1[2] {
                 continue;
             }
             let (at, size) = ([a0[0], a0[1]], a1[3]);
             let to = |u: f64| [at[0] + (a0[2] - at[0]) * u, at[1] + (a0[3] - at[1]) * u];
-            let (p, y) = if a2[0] > 2.0 {
+            let (p, y) = if i < world.flights {
                 let long = (a0[0] - a0[2]).hypot(a0[1] - a0[3]);
                 let u = (t * 0.9 / (4.0 + long * 0.5) + a2[3]).fract() * 2.0;
                 let u = if u > 1.0 { 2.0 - u } else { u };
                 let u = u * u * (3.0 - 2.0 * u);
                 (to(u), a1[1] + (a2[1] - a1[1]) * u + a2[2] * 4.0 * u * (1.0 - u))
             } else {
-                let long = (a0[0] - a0[2]).abs() + (a0[1] - a0[3]).abs();
-                (to(((a2[1] + t * a1[1]) / long).fract()), 0.0)
+                // (Every avenue is as long as the plan.)
+                (to(((a2[1] + t * a1[1]) / (2.0 * WORLD)).fract()), 0.0)
             };
-            let [x, y, w] = c.place([p[0], y, p[1]]);
-            if w < c.near || size * c.focal * height / 2.0 / w < body * 0.95 {
+            let w = c.m[0][3] * p[0] + c.m[1][3] * y + c.m[2][3] * p[1] + c.m[3][3];
+            if w < c.near || size * c.focal * height / 2.0 < w * body * 0.95 {
                 continue;
             }
+            let [x, y, w] = c.place([p[0], y, p[1]]);
             let edge = w + (1.2 + 2.0 * size) * c.focal;
             if x.abs() > edge || y.abs() > edge {
                 continue;
             }
-            self.data.extend_from_slice(a);
+            if n % 4 == 0 {
+                self.data.push([0.0; 4]);
+            }
+            if let Some(row) = self.data.last_mut() {
+                row[n as usize % 4] = i as f32;
+            }
             n += 1;
             if n == 3000 {
                 break;
@@ -280,15 +305,9 @@ impl Factory {
         n
     }
 
-    fn put(&mut self, of: Of, vertex: &'static str, fragment: &'static str, vertices: u32, (first, count): (usize, u32), blend: ShadeBlend) {
-        if count > 0 {
-            self.data[BASES + of as usize / 4][of as usize % 4] = first as f32;
-            self.draws.push(ShadeDraw { vertex, fragment, count: count * vertices, blend });
-        }
-    }
-
-    fn sky(&mut self) {
-        self.draws.push(ShadeDraw { vertex: "vs_sky", fragment: "fs_sky", count: 3, blend: ShadeBlend::Opaque });
+    /// This frame's own rows of a kind start here.
+    fn here(&mut self, of: Of) {
+        self.data[BASES + of as usize / 4][of as usize % 4] = self.data.len() as f32;
     }
 
     /// Everything the shader needs for this moment on a picture of `w` by
@@ -299,112 +318,120 @@ impl Factory {
         let pixel = chunk(t, w, h);
         let (w, h) = (w.div_ceil(pixel), h.div_ceil(pixel));
         let art = (TILT..54.95).contains(&t);
-        // What is worth drawing at a size on a finer picture still is.
-        let q = match (art, pixel) {
-            (false, _) => 1.0,
-            (true, 1) => 0.325,
-            _ => 1.3 / pixel as f64,
-        };
+        // What is worth drawing is a matter of the picture's own rows, not
+        // of the display's: 4K shows the same ones, larger.
+        let q = if art { 0.325 * (h as f64 / ROWS).round().max(1.0) } else { 1.0 };
         let body = if t < 26.6 { 1e5 } else { 12.0 * q };
         let aspect = w as f64 / h as f64;
         let height = h as f64;
         let c = Camera::new(&self.show.route, t, aspect);
-        self.header(t, &c, [w as f64, height], art, body);
-        let plan = c.deep == 0.0;
-        let seen = if (16.4..=53.7).contains(&t) { tiles_seen(&c, height) } else { Vec::new() };
-        let any = 0.0..f64::INFINITY;
-
-        let hardware = t > 26.38 && t < 53.7;
-        let carrier = t > 37.15 && t < 44.6;
-        let mut travellers = (0, 0);
-        if hardware {
-            let rings = self.all(|w| &w.wheels, 4);
-            self.put(Of::Ring, "vs_ring", "fs_gear", 1512, rings, Opaque);
-            if carrier {
-                let parts = courier_parts();
-                let at = (self.data.len(), parts.len() as u32 / 2);
-                self.data.extend(parts);
-                self.put(Of::Courier, "vs_courier", "fs_courier", 36, at, Opaque);
-            }
-            let at = self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4);
-            self.put(Of::Box, "vs_box", "fs_box", 18, at, Opaque);
-            let at = self.tiles(|w| &w.cargo, &seen, 68.0 * q..f64::INFINITY, 0.0);
-            self.put(Of::Ware, "vs_ware", "fs_thing", 30, at, Opaque);
-            let at = self.tiles(|w| &w.drums, &seen, any.clone(), 28.0 * q);
-            self.put(Of::Drum, "vs_drum", "fs_gear", 144, at, Opaque);
-            let at = self.tiles(|w| &w.arms, &seen, 52.0 * q..f64::INFINITY, 0.0);
-            self.put(Of::Arm, "vs_arm", "fs_thing", 150, at, Opaque);
-            let mut at = self.tiles(|w| &w.locals, &seen, body / 0.37..f64::INFINITY, 0.0);
-            travellers.0 = self.data.len();
-            if t >= 26.6 {
-                travellers.1 = self.travellers(t, &c, height, body);
-            }
-            at.1 += travellers.1;
-            self.put(Of::Agent, "vs_agent", "fs_agent", 150, at, Opaque);
-        }
-        if (16.4..53.6).contains(&t) {
-            let [low, near] = if plan { [f64::INFINITY; 2] } else { [14.0 * q, 48.0 * q] };
-            let at = self.tiles(|w| &w.belts, &seen, near..f64::INFINITY, 0.0);
-            self.put(Of::Belt, "vs_belt", "fs_belt", 36, at, Opaque);
-            let at = self.tiles(|w| &w.belts, &seen, low..near, 0.0);
-            self.put(Of::BeltFar, "vs_belt_far", "fs_belt", 36, at, Opaque);
-            let at = self.tiles(|w| &w.belts, &seen, 0.0..low, 0.0);
-            self.put(Of::BeltFlat, "vs_belt_flat", "fs_belt", 6, at, Opaque);
-        }
-        if (16.25..59.12).contains(&t) {
-            let at = self.all(|w| &w.bays, 3);
-            let fragment = if t < 51.25 {
-                "fs_bay"
-            } else if t < 57.42 {
-                "fs_seal"
-            } else {
-                "fs_shutter"
-            };
-            self.put(Of::Bay, "vs_bay", fragment, 6, at, Opaque);
-        }
-        self.sky();
-        if hardware {
-            let at = self.tiles(|w| &w.cards, &seen, any, 8.0 * q);
-            self.put(Of::Card, "vs_card", "fs_gear", 6, at, Opaque);
-        }
-        self.put(Of::Shadow, "vs_shadow", "fs_shadow", 6, travellers, Alpha);
-        if t > 28.0 && t < 51.4 {
-            let at = self.all(|w| &w.puffs, 3);
-            self.put(Of::Smoke, "vs_smoke", "fs_smoke", 6, at, Alpha);
-        }
-        if t > 50.7 && t < 59.2 {
-            let at = self.all(|w| &w.crowd, 2);
-            self.put(Of::Crowd, "vs_crowd", "fs_crowd", 6, at, Alpha);
-        }
+        self.sparse = false;
+        self.draws.clear();
+        self.data.clear();
         if opening::shows(t) {
             let [line, ground, gold, blue, steel] = [colours::LINE, colours::GROUND, colours::GOLD, colours::BLUE, colours::STEEL].map(hex);
             opening::draw(&mut self.ink, t, w as f64, height, c.half, &opening::Palette { line, ground, gold, blue, steel });
-            let at = (self.data.len(), self.ink.len() as u32);
+            // A few rectangles on a still ground are the window's own: only
+            // what moves is drawn again, by it and by the desktop.
+            self.sparse = !(16.25..59.12).contains(&t) && self.ink.len() <= FEW;
+            if self.sparse {
+                return pixel;
+            }
+        }
+        self.header(t, &c, [w as f64, height], art, body);
+        let plan = c.deep == 0.0;
+        let seen = match &self.show.world {
+            Some(world) if (16.25..=53.7).contains(&t) => tiles_seen(&c, height, &world.tiles),
+            _ => Vec::new(),
+        };
+        let (any, inf) = (0.0..f64::INFINITY, f64::INFINITY);
+        let of = |world: Option<&World>, f: fn(&World) -> (u32, u32)| world.map_or(0, |w| f(w).1);
+
+        let hardware = t > 26.38 && t < 53.7;
+        let carrier = t > 37.15 && t < 44.6;
+        let mut near = 0;
+        if hardware {
+            let n = of(self.show.world.as_ref(), |w| w.wheels);
+            self.put("vs_ring", "fs_gear", 0, n * 1512, Opaque);
+            if carrier {
+                self.here(Of::Courier);
+                let parts = courier_parts();
+                let n = parts.len() as u32 / 2;
+                self.data.extend(parts);
+                self.put("vs_courier", "fs_courier", 0, n * 36, Opaque);
+            }
+            self.tiles(|w| &w.boxes, &seen, any.clone(), 3.4, ["vs_box", "fs_box"], 18, Opaque);
+            self.tiles(|w| &w.cargo, &seen, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 18, Opaque);
+            self.tiles(|w| &w.drums, &seen, any.clone(), 28.0 * q, ["vs_drum", "fs_gear"], 144, Opaque);
+            self.tiles(|w| &w.arms, &seen, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 90, Opaque);
+            self.tiles(|w| &w.locals, &seen, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 90, Opaque);
+            if t >= 26.6 {
+                self.here(Of::Near);
+                near = self.travellers(t, &c, height, body);
+            }
+            self.put("vs_traveller", "fs_agent", 0, near * 90, Opaque);
+        }
+        if (16.4..53.6).contains(&t) {
+            let [low, near] = if plan { [inf; 2] } else { [14.0 * q, 48.0 * q] };
+            self.tiles(|w| &w.belts, &seen, near..inf, 0.0, ["vs_belt", "fs_belt"], 18, Opaque);
+            self.tiles(|w| &w.belts, &seen, low..near, 0.0, ["vs_belt_far", "fs_belt"], 18, Opaque);
+            self.tiles(|w| &w.belts, &seen, 0.0..low, 0.0, ["vs_belt_flat", "fs_belt"], 6, Opaque);
+        }
+        if (16.25..59.12).contains(&t) {
+            let fragment = if t < 51.25 {
+                "fs_bay"
+            } else if t < 57.42 {
+                if t < 55.2 { "fs_seal" } else { "fs_mark" }
+            } else {
+                "fs_shutter"
+            };
+            if seen.is_empty() {
+                let n = self.show.world.as_ref().map_or(0, |w| w.bays.sizes.len() as u32);
+                self.put("vs_bay", fragment, 0, n * 6, Opaque);
+            } else {
+                self.tiles(|w| &w.bays, &seen, any.clone(), 0.0, ["vs_bay", fragment], 6, Opaque);
+            }
+        }
+        // (From above, and round the mark, there is only the ground.)
+        if t > 26.25 && t < 54.6 {
+            self.put("vs_sky", "fs_sky", 0, 3, Opaque);
+        }
+        if hardware {
+            self.tiles(|w| &w.cards, &seen, any.clone(), 8.0 * q, ["vs_card", "fs_gear"], 6, Opaque);
+        }
+        self.put("vs_shadow", "fs_shadow", 0, near * 6, Alpha);
+        if t > 28.0 && t < 51.4 {
+            let n = of(self.show.world.as_ref(), |w| w.puffs);
+            self.put("vs_smoke", "fs_smoke", 0, n * 6, Alpha);
+        }
+        if t > 50.7 && t < 59.2 {
+            let n = of(self.show.world.as_ref(), |w| w.crowd);
+            self.put("vs_crowd", "fs_crowd", 0, n * 6, Alpha);
+        }
+        if opening::shows(t) {
+            self.here(Of::Ink);
             self.data.extend(self.ink.iter().flatten());
-            self.put(Of::Ink, "vs_ink", "fs_ink", 6, at, Alpha);
+            self.put("vs_ink", "fs_ink", 0, self.ink.len() as u32 * 6, Alpha);
         }
         // Light comes last, over everything it can reach.
-        if let Some(world) = &self.show.world {
-            let (people, event) = (world.agents.len().min((world.fixed + ARMY) * 4), world.traits.event);
+        if let Some(event) = self.show.world.as_ref().map(|w| w.traits.event) {
             if t > 27.9 && t < 52.2 {
-                self.draws.push(ShadeDraw { vertex: "vs_aura", fragment: "fs_aura", count: if carrier { 36 } else { 24 }, blend: Additive });
+                self.put("vs_aura", "fs_aura", 0, if carrier { 36 } else { 24 }, Additive);
             }
             if t > 30.0 && t < 50.0 {
-                self.draws.push(ShadeDraw { vertex: "vs_chips", fragment: "fs_chips", count: 240 * 6, blend: Additive });
+                self.put("vs_chips", "fs_chips", 0, 240 * 6, Additive);
             }
             if t > 29.0 && t < 51.4 {
-                let at = self.all(|w| &w.lights, 2);
-                self.put(Of::Light, "vs_light", "fs_light", 6, at, Additive);
+                let n = of(self.show.world.as_ref(), |w| w.lights);
+                self.put("vs_light", "fs_light", 0, n * 6, Additive);
             }
             if t > 21.3 && t < 53.7 {
-                let first = self.data.len();
-                if let Some(world) = &self.show.world {
-                    self.data.extend_from_slice(&world.agents[..people]);
-                }
-                self.put(Of::Glow, "vs_glow", "fs_glow", 6, (first, people as u32 / 4), Additive);
+                self.tiles(|w| &w.locals, &seen, any, 0.0, ["vs_glow_local", "fs_glow"], 6, Additive);
+                let n = of(self.show.world.as_ref(), |w| w.travellers);
+                self.put("vs_glow", "fs_glow", 0, n * 6, Additive);
             }
             if event == Event::Fireworks && t > 44.8 && t < 51.5 {
-                self.draws.push(ShadeDraw { vertex: "vs_burst", fragment: "fs_burst", count: 560 * 6, blend: Additive });
+                self.put("vs_burst", "fs_burst", 0, 560 * 6, Additive);
             }
         }
         pixel
@@ -412,8 +439,6 @@ impl Factory {
 
     /// The rows the shader reads by name.
     fn header(&mut self, t: f64, c: &Camera, [w, h]: [f64; 2], art: bool, body: f64) {
-        self.draws.clear();
-        self.data.clear();
         self.data.resize(HEADER, [0.0; 4]);
         let tr = self.show.world.as_ref().map_or(&self.show.traits, |w| &w.traits);
         let is = |b: bool| if b { 1.0 } else { 0.0 };
@@ -448,6 +473,27 @@ impl Factory {
         for (i, of) in colours::swatches(tr, t > 52.0).into_iter().enumerate() {
             d[26 + i] = colour(of);
         }
+        if let Some(w) = &self.show.world {
+            let first = [
+                (Of::Box, w.boxes.base),
+                (Of::Ring, w.wheels.0),
+                (Of::Drum, w.drums.base),
+                (Of::Card, w.cards.base),
+                (Of::Belt, w.belts.base),
+                (Of::Ware, w.cargo.base),
+                (Of::Arm, w.arms.base),
+                (Of::Local, w.locals.base),
+                (Of::Traveller, w.travellers.0),
+                (Of::Light, w.lights.0),
+                (Of::Smoke, w.puffs.0),
+                (Of::Bay, w.bays.base),
+                (Of::Crowd, w.crowd.0),
+                (Of::Nearest, w.nearest[usize::from(t > 52.0)]),
+            ];
+            for (of, row) in first {
+                d[BASES + of as usize / 4][of as usize % 4] = row as f32;
+            }
+        }
         d[59] = to(c.right);
         d[60] = to(c.up);
         d[61] = to(c.back);
@@ -463,16 +509,29 @@ impl Module for Factory {
         }
         self.advance(f.dt);
         let pixel = self.frame(w as u32, h as u32);
-        if !f.canvas.shade_pixels(f.rect, pixel, include_str!("factory.wgsl"), &self.data, &self.draws) {
-            self.fallback(f);
+        let kept = self.show.world.as_ref().map(|w| &w.kept);
+        if self.sparse || !f.canvas.shade_scene(f.rect, &Shading { shader: include_str!("factory.wgsl"), pixel, ground: hex(colours::GROUND), kept, data: &self.data, draws: &self.draws }) {
+            self.plain(f);
         }
+    }
+
+    fn rests(&self) -> f64 {
+        // The mark holds until its shutters fold, and the last square until
+        // it is the first line. The rest moves sixty times a second, on
+        // faster displays too.
+        for (from, to) in [(56.46, 57.41), (59.21, LOOP + 0.35)] {
+            if (from..to).contains(&self.time) {
+                return to - self.time;
+            }
+        }
+        if self.time < 0.35 { 0.35 - self.time } else { 1.0 / 95.0 }
     }
 }
 
 impl Factory {
-    /// Without shaders the opening is the same, and a ring stands for the
-    /// factory it leads to.
-    fn fallback(&self, f: &Frame) {
+    /// The opening's rectangles. Where there are no shaders a ring stands
+    /// for the factory they lead to.
+    fn plain(&self, f: &Frame) {
         let paint = |[r, g, b]: Rgb, a: f32| Color32([r, g, b, a].map(|v| (v * 255.0).round() as u8));
         f.canvas.rect_filled(f.rect, 0.0, paint(hex(colours::GROUND), 1.0));
         let t = self.tick as f64 / 60.0;

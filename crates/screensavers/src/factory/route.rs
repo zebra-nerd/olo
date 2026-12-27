@@ -116,7 +116,7 @@ impl Traits {
         t.every = r.pick(&[3, 4, 4, 5]);
         t.hills = vec![[(r.next() - 0.7) * 34.0, (r.next() - 0.5) * 34.0, 26.0 + r.next() * 14.0, 0.95 + r.next() * 0.3]];
         for _ in 0..3 + (r.next() * 4.0) as usize {
-            let (a, d) = (r.next() * 6.283, 62.0 + r.next() * 52.0);
+            let (a, d) = (r.next() * std::f64::consts::TAU, 62.0 + r.next() * 52.0);
             t.hills.push([a.cos() * d, a.sin() * d, 18.0 + r.next() * 16.0, 0.5 + r.next() * 0.6]);
         }
         for _ in 0..5 {

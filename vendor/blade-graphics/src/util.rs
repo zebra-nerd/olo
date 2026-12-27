@@ -119,6 +119,7 @@ impl super::TextureColor {
             crate::TextureColor::TransparentBlack => 0,
             crate::TextureColor::OpaqueBlack => !0,
             crate::TextureColor::White => !0,
+            crate::TextureColor::Custom(_) => 0,
         }
     }
 
@@ -127,6 +128,7 @@ impl super::TextureColor {
             crate::TextureColor::TransparentBlack => 0.0,
             crate::TextureColor::OpaqueBlack => 0.0,
             crate::TextureColor::White => 1.0,
+            crate::TextureColor::Custom(c) => c[0],
         }
     }
 }

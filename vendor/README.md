@@ -430,7 +430,8 @@ and carries its licence:
   switch can invalidate a Vulkan swapchain without changing the window
   size. The local patch reports acquire and present outcomes separately,
   retires the old chain even if replacement fails, and locks the queue
-  during the idle wait. Metal and GLES report no Vulkan swapchain status
+  during the idle wait. It can also clear a target to any colour
+  (`TextureColor::Custom`). Metal and GLES report no Vulkan swapchain status
   and fall back to sRGB for HDR10 requests. The Interface Kit retries a
   missed repaint and waits for new damage after a successful suboptimal
   frame. Check with `jato cargo test -p olo-interface --lib

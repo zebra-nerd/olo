@@ -2015,10 +2015,13 @@ pub enum ShadeBlend {
 }
 
 /// One triangle list in a picture. Both entry points belong to its shader.
+/// `vertex_index` runs from `first`, so a draw can take a stretch of what
+/// the picture keeps. Neighbours with the same entry points share a pipeline.
 #[derive(Clone, Copy, Debug)]
 pub struct ShadeDraw {
     pub vertex: &'static str,
     pub fragment: &'static str,
+    pub first: u32,
     pub count: u32,
     pub blend: ShadeBlend,
 }
@@ -2032,6 +2035,11 @@ pub struct ShadePicture {
     /// display's resolution, more draws fewer pixels and shows them as
     /// hard squares.
     pub pixel: u32,
+    /// What it starts as, in sRGB: far cheaper than a draw that paints it.
+    pub ground: [f32; 3],
+    /// What stays the same from one frame to the next, as b_kept: copied
+    /// to the GPU once and kept for as long as frames come with it.
+    pub kept: Option<Arc<[[f32; 4]]>>,
     pub data: Box<[[f32; 4]]>,
     pub draws: Box<[ShadeDraw]>,
 }

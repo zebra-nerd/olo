@@ -1540,6 +1540,12 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     return blend_color(color, alpha);
 }
 
+// Olo: an opaque picture over the whole window: a texel as it is.
+@fragment
+fn fs_picture(input: PolySpriteVarying) -> @location(0) vec4<f32> {
+    return textureLoad(t_sprite, vec2<i32>(input.tile_position * vec2<f32>(textureDimensions(t_sprite, 0))), 0);
+}
+
 // --- image triangles (Olo) --- //
 
 struct ImageTriangle {

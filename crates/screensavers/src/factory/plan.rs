@@ -3,10 +3,11 @@
 //! random draws is part of it: the same number gives the same factory.
 
 use super::{
-    TILT,
+    ARMY, TILT,
+    colours::{nearest, swatches},
     route::{Step, Traits},
 };
-use std::{cell::Cell, f64::consts::PI};
+use std::{cell::Cell, f64::consts::PI, sync::Arc};
 
 /// Half the plan's side.
 pub const WORLD: f64 = 160.0;
@@ -105,20 +106,30 @@ struct Gear {
 
 const GEAR: Gear = Gear { x: 0.0, y: 0.0, z: 0.0, r: 1.0, n: 12.0, turn: 0.0, speed: 0.0, thick: 0.24, axle: 0.0, hole: 0.18, teeth: true, flat: false };
 
-/// Rows of the same length, by tile, the largest first in each.
+/// Instances of one kind among the kept rows, by tile, the largest first
+/// in each.
 #[derive(Default)]
 pub struct Layer {
-    /// Four-float rows an instance takes.
-    pub rows: usize,
-    pub data: Vec<[f32; 4]>,
-    /// The size of each instance.
+    /// The row the first starts at.
+    pub base: u32,
+    /// The size of each.
     pub sizes: Vec<f32>,
     /// Each tile's first instance and how many it has.
     pub tiles: Vec<(u32, u32)>,
 }
 
+/// What a tile holds may reach over its edges, and so high.
+#[derive(Clone, Copy, Default)]
+pub struct Tile {
+    pub over: f64,
+    pub high: f64,
+}
+
 pub struct World {
     pub traits: Traits,
+    /// Every instance, as the shader reads them; none of it changes.
+    pub kept: Arc<[[f32; 4]]>,
+    pub tiles: Vec<Tile>,
     pub boxes: Layer,
     pub belts: Layer,
     pub cargo: Layer,
@@ -126,16 +137,19 @@ pub struct World {
     pub cards: Layer,
     pub arms: Layer,
     pub locals: Layer,
-    pub wheels: Vec<[f32; 4]>,
-    pub bays: Vec<[f32; 4]>,
-    pub crowd: Vec<[f32; 4]>,
-    pub agents: Vec<[f32; 4]>,
-    pub lights: Vec<[f32; 4]>,
-    pub puffs: Vec<[f32; 4]>,
-    /// The agents that stay in a tile, then those with a fixed way, then
-    /// the walkers.
-    pub local: usize,
-    pub fixed: usize,
+    pub bays: Layer,
+    /// First row and how many.
+    pub wheels: (u32, u32),
+    pub crowd: (u32, u32),
+    pub lights: (u32, u32),
+    pub puffs: (u32, u32),
+    /// Those that go farther than their tile: with a fixed way, then the
+    /// walkers.
+    pub travellers: (u32, u32),
+    pub flights: usize,
+    /// The nearest of the palette's colours to any colour, for the show
+    /// and for the mark at its end.
+    pub nearest: [u32; 2],
 }
 
 /// As JavaScript rounds: a half goes up.
@@ -553,7 +567,8 @@ struct Lane {
 #[derive(Default)]
 struct Roads {
     belts: Vec<[f64; 12]>,
-    cargo: Vec<[f64; 12]>,
+    /// Its belt, how far along it, its side and which ware.
+    cargo: Vec<[f64; 4]>,
 }
 
 impl Roads {
@@ -582,7 +597,7 @@ impl Roads {
             let n = (len / 0.8).floor();
             for (i, gap) in l.gaps.iter().enumerate().take(n as usize) {
                 if *gap >= 0.0 {
-                    self.cargo.push([x0, z0, x1, z1, y, (i as f64 + gap) * len / n, speed, l.ware, t, lasts, l.side * half * 0.44, 0.75 + half * 0.9]);
+                    self.cargo.push([(self.belts.len() - 1) as f64, (i as f64 + gap) * len / n, l.side, l.ware]);
                 }
             }
         }
@@ -614,23 +629,48 @@ fn ceiling(l: &Plot, tr: &Traits, path: &[Step]) -> f64 {
     c
 }
 
-fn layer<const N: usize>(all: impl IntoIterator<Item = [f64; N]>, place: impl Fn(&[f64; N]) -> (f64, f64), size: impl Fn(&[f64; N]) -> f64) -> Layer {
-    let edge = |v: f64| (((v + WORLD) / TILE).floor().max(0.0) as usize).min(ACROSS - 1);
-    let mut by: Vec<Vec<(f64, [f64; N])>> = vec![Vec::new(); ACROSS * ACROSS];
-    for row in all {
-        let (x, z) = place(&row);
-        by[edge(x) + ACROSS * edge(z)].push((size(&row), row));
-    }
-    let mut out = Layer { rows: N / 4, ..Layer::default() };
-    for mut tile in by {
-        tile.sort_by(|a, b| b.0.total_cmp(&a.0));
-        out.tiles.push((out.sizes.len() as u32, tile.len() as u32));
-        for (size, row) in tile {
-            out.sizes.push(size as f32);
-            out.data.extend(rows(&row));
+/// Collects the kept rows, and how far each tile's things reach.
+struct Keep {
+    rows: Vec<[f32; 4]>,
+    tiles: Vec<Tile>,
+}
+
+/// Where an instance stands: x, z, half its size across and its top.
+type Extent = [f64; 4];
+
+impl Keep {
+    /// The rows of `all`, by tile; and which of them each was.
+    fn layer<const N: usize>(&mut self, all: &[[f64; N]], extent: impl Fn(&[f64; N]) -> Extent, size: impl Fn(&[f64; N]) -> f64) -> (Layer, Vec<u32>) {
+        let edge = |v: f64| (((v + WORLD) / TILE).floor().max(0.0) as usize).min(ACROSS - 1);
+        let mut by: Vec<Vec<(f64, u32)>> = vec![Vec::new(); ACROSS * ACROSS];
+        for (i, row) in all.iter().enumerate() {
+            let [x, z, half, top] = extent(row);
+            let (i_x, i_z) = (edge(x), edge(z));
+            let middle = |i: usize| TILE * (i as f64 + 0.5) - WORLD;
+            let tile = &mut self.tiles[i_x + ACROSS * i_z];
+            tile.over = tile.over.max((x - middle(i_x)).abs().max((z - middle(i_z)).abs()) + half - TILE / 2.0);
+            tile.high = tile.high.max(top);
+            by[i_x + ACROSS * i_z].push((size(row), i as u32));
         }
+        let mut out = Layer { base: self.rows.len() as u32, ..Layer::default() };
+        let mut order = Vec::with_capacity(all.len());
+        for mut tile in by {
+            tile.sort_by(|a, b| b.0.total_cmp(&a.0));
+            out.tiles.push((order.len() as u32, tile.len() as u32));
+            for (size, i) in tile {
+                out.sizes.push(size as f32);
+                order.push(i);
+                self.rows.extend(rows(&all[i as usize]));
+            }
+        }
+        (out, order)
     }
-    out
+
+    fn all<const N: usize>(&mut self, all: &[[f64; N]]) -> (u32, u32) {
+        let first = self.rows.len() as u32;
+        self.rows.extend(all.iter().flat_map(|r| rows(r)));
+        (first, all.len() as u32)
+    }
 }
 
 /// A row of numbers as four-float rows (the last filled up with zeros).
@@ -638,16 +678,12 @@ fn rows(row: &[f64]) -> impl Iterator<Item = [f32; 4]> + '_ {
     row.chunks(4).map(|c| std::array::from_fn(|i| c.get(i).map_or(0.0, |v| *v as f32)))
 }
 
-fn flat<const N: usize>(all: &[[f64; N]]) -> Vec<[f32; 4]> {
-    all.iter().flat_map(|r| rows(r)).collect()
-}
-
 /// Where a rare flight goes: carriers on a slow line across the sky, placed
 /// where the camera will see them, out of its way and clear of the towers.
 fn flight(rnd: &Random, giant: bool, path: &[Step], high: &[&Plot]) -> Option<([f64; 4], f64, f64, f64)> {
     let mut best: Option<(f64, [f64; 4], f64, f64, f64)> = None;
     for _ in 0..900 {
-        let a = rnd.next() * 6.283;
+        let a = rnd.next() * std::f64::consts::TAU;
         let l = 230.0;
         let cx = (rnd.next() - 0.5) * 90.0;
         let cz = (rnd.next() - 0.5) * 90.0;
@@ -1038,26 +1074,66 @@ impl World {
             bays.push([l.cx, l.cz, l.side * 0.5, 52.63, l.cx, l.cz, 0.001, 0.001, 1.0, 0.5, 0.5, 0.0]);
         }
 
-        let gear_at = |r: &[f64; 16]| (r[0], r[2]);
-        let gear_size = |r: &[f64; 16]| 2.0 * r[3];
+        // The walkers there is no room for were drawn all the same, so the
+        // rest of the factory is as it is.
+        agents.truncate(fixed + ARMY);
+        let mut keep = Keep { rows: Vec::new(), tiles: vec![Tile::default(); ACROSS * ACROSS] };
+        // (Wares go first: they are the only ones that say where another is.)
+        let half = |b: &[f64; 12]| ((b[0] - b[2]).abs() + (b[1] - b[3]).abs()) / 2.0;
+        let on_belt = |b: &[f64; 12]| [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, half(b), b[4] + 0.4];
+        let gear = |g: &[f64; 16]| [g[0], g[2], g[3] + g[9], if g[8] == 0.0 { g[1] + g[7] } else { g[1] + g[3] + g[9] }.max(g[12])];
+        let gear_size = |g: &[f64; 16]| 2.0 * g[3];
+        let (belts, order) = keep.layer(&roads.belts, on_belt, |_| 1.0);
+        let mut place = vec![0; order.len()];
+        for (now, was) in order.iter().enumerate() {
+            place[*was as usize] = now as u32;
+        }
+        let (cargo, _) = {
+            let belts = &roads.belts;
+            for c in &mut roads.cargo {
+                c[0] = f64::from(place[c[0] as usize]);
+            }
+            let sorted: Vec<&[f64; 12]> = order.iter().map(|i| &belts[*i as usize]).collect();
+            keep.layer(&roads.cargo, |c| on_belt(sorted[c[0] as usize]), |_| 1.0)
+        };
+        // Ground slabs are already drawn as the continuous plan.
+        w.boxes.retain(|b| b[6] >= 0.0 || b[5] > 0.4);
         let (wheels, middling): (Vec<_>, Vec<_>) = w.big.iter().copied().partition(|g| g[10] > 0.7);
+        let cards = [w.small, middling].concat();
         World {
-            // Ground slabs are already drawn as the continuous plan.
-            boxes: layer(w.boxes.iter().copied().filter(|b| b[6] >= 0.0 || b[5] > 0.4), |b| (b[0], b[1]), |b| 2.0 * b[2].min(b[3]) * if b[6] > 10.0 { 2.0 } else { 1.0 }),
-            belts: layer(roads.belts, |b| ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0), |_| 1.0),
-            cargo: layer(roads.cargo, |b| ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0), |_| 1.0),
-            drums: layer(w.drums, gear_at, gear_size),
-            cards: layer(w.small.into_iter().chain(middling), gear_at, gear_size),
-            arms: layer(arms, |a| (a[0], a[1]), |_| 1.0),
-            locals: layer(agents[..local].iter().copied(), |a| if a[8] > 1.0 { ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0) } else { (a[2], a[3]) }, |_| 1.0),
-            wheels: flat(&wheels),
-            bays: flat(&bays),
-            crowd: flat(&crowd),
-            agents: flat(&agents),
-            lights: flat(&w.lights),
-            puffs: flat(&puffs),
-            local,
-            fixed,
+            belts,
+            cargo,
+            boxes: keep.layer(&w.boxes, |b| [b[0], b[1], b[2].max(b[3]), b[5].max(b[6]) + b[13]], |b| 2.0 * b[2].min(b[3]) * if b[6] > 10.0 { 2.0 } else { 1.0 }).0,
+            drums: keep.layer(&w.drums, gear, gear_size).0,
+            cards: keep.layer(&cards, gear, gear_size).0,
+            arms: keep.layer(&arms, |a| [a[0], a[1], a[2] + 0.5, 2.0], |_| 1.0).0,
+            locals: keep
+                .layer(
+                    &agents[..local],
+                    |a| {
+                        if a[8] > 1.0 {
+                            [(a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0, ((a[0] - a[2]).abs() + (a[1] - a[3]).abs()) / 2.0 + 0.6, 1.5]
+                        } else {
+                            [a[2], a[3], 2.0 * a[9].max(a[10]) + 0.6, a[12] + 1.5]
+                        }
+                    },
+                    |_| 1.0,
+                )
+                .0,
+            bays: keep.layer(&bays, |b| [b[0], b[1], b[2], 1.4], |_| 1.0).0,
+            wheels: keep.all(&wheels),
+            crowd: keep.all(&crowd),
+            lights: keep.all(&w.lights),
+            puffs: keep.all(&puffs),
+            travellers: keep.all(&agents[local..]),
+            flights: fixed - local,
+            nearest: [false, true].map(|closing| {
+                let first = keep.rows.len() as u32;
+                keep.rows.extend(nearest(&swatches(&tr, closing)));
+                first
+            }),
+            tiles: keep.tiles,
+            kept: keep.rows.into(),
             traits: tr,
         }
     }

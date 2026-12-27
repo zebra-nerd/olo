@@ -1,8 +1,11 @@
 // A factory seen from every distance: a flat plan, a street, and the mark
-// on its roofs. The first rows of b_scene are the frame's (Head in
-// factory.rs writes them in this order); the instances of each kind follow.
-// Lengths are in units of the plan. Colours are sRGB.
+// on its roofs. The first rows of b_scene are the frame's (`header` in
+// factory.rs writes them in this order), then what is its own. The instances
+// of each kind are in b_kept and never change. A draw takes a stretch of
+// them: vertex_index says which. Lengths are in units of the plan. Colours
+// are sRGB.
 var<storage, read> b_scene: array<vec4<f32>>;
+var<storage, read> b_kept: array<vec4<f32>>;
 
 const INK = vec3f(11.0, 13.0, 20.0) / 255.0;
 const YEL = vec3f(1.0, 199.0 / 255.0, 0.0);
@@ -79,6 +82,8 @@ fn haziness(p: vec3f) -> f32 {
 // the dive, then travels across the roofs as the lens pulls out.
 fn haze(c: vec3f, p: vec3f) -> vec3f {
     let t = now();
+    // In plan there is no depth to it: only the dark it steps back into.
+    if deep() == 0.0 { return mix(c, ground(), max((1.0 - smoothstep(26.5, 27.65, t - min(length(p.xz), 190.0) * 0.014)) * 0.93, mono())); }
     let x = p.x - street();
     let z = p.z;
     let avenue = 1.0 / (1.0 + x * x * 0.047);
@@ -120,16 +125,9 @@ fn bayer(p: vec4f) -> f32 {
     return (k[i.y * 4u + i.x] + 0.5) / 16.0;
 }
 fn nearest(v: vec3f) -> vec3f {
-    let c = saturate(v);
-    var best = 99.0;
-    var r = c;
-    for (var i = 0u; i < 28u; i++) {
-        let s = b_scene[SWATCH + i].xyz;
-        let d = (c - s) * vec3f(1.2, 1.6, 1.0);
-        let k = dot(d, d);
-        if k < best { best = k; r = s; }
-    }
-    return r;
+    let c = vec3u(min(saturate(v) * 32.0, vec3f(31.0)));
+    let i = c.x + 32u * c.y + 1024u * c.z;
+    return b_scene[SWATCH + ((u32(b_kept[base(13u) + i / 16u][i / 4u % 4u]) >> (i % 4u * 5u)) & 31u)].xyz;
 }
 fn solid(c: vec3f, p: vec4f) -> vec4f {
     if !art() { return vec4f(c, 1.0); }
@@ -139,7 +137,10 @@ fn solid(c: vec3f, p: vec4f) -> vec4f {
 fn light(c: vec3f, p: vec4f) -> vec4f {
     return vec4f(floor(max(c - 0.09, vec3f(0.0)) * 1.1 * 4.0 + bayer(p)) / 4.0, 1.0);
 }
-fn veil(c: vec3f, a: f32, p: vec4f) -> vec4f { return vec4f(nearest(c), step(bayer(p), a)); }
+fn veil(c: vec3f, a: f32, p: vec4f) -> vec4f {
+    if a < bayer(p) { discard; }
+    return vec4f(nearest(c), 1.0);
+}
 
 // ------------------------------------------------------------ shapes
 struct Cube { at: vec3f, n: vec3f }
@@ -163,6 +164,14 @@ fn any_face(f: u32, i: u32) -> Cube {
     }
 }
 
+// Of the three pairs of faces, only the ones towards `e`, the eye as the
+// solid sees it (from its middle, over half its size).
+fn near_face(f: u32, e: vec3f, i: u32) -> Cube {
+    if f == 0u { return cube(1u, select(-1.0, 1.0, e.y > -1.0), i); }
+    if f == 1u { return cube(0u, select(-1.0, 1.0, e.x > 0.0), i); }
+    return cube(2u, select(-1.0, 1.0, e.z > 0.0), i);
+}
+
 // ------------------------------------------------------------ the sky
 struct Sky { @builtin(position) at: vec4f, @location(0) q: vec2f }
 @vertex fn vs_sky(@builtin(vertex_index) i: u32) -> Sky {
@@ -170,7 +179,6 @@ struct Sky { @builtin(position) at: vec4f, @location(0) q: vec2f }
     return Sky(vec4f(q, 0.99999, 1.0), q);
 }
 @fragment fn fs_sky(v: Sky) -> @location(0) vec4f {
-    if now() <= 26.25 || now() >= 54.6 { return vec4f(ground(), 1.0); }
     let right = b_scene[59].xyz;
     let up = b_scene[60].xyz;
     let d = normalize(right * v.q.x * aspect() / focal() + up * v.q.y / focal() - b_scene[61].xyz);
@@ -202,10 +210,10 @@ struct Panel {
     v.at = GONE;
     let r = base(0u) + id / 18u * 4u;
     let j = id % 18u;
-    let a0 = b_scene[r];
-    let a1 = b_scene[r + 1u];
-    let a2 = b_scene[r + 2u];
-    let a3 = b_scene[r + 3u];
+    let a0 = b_kept[r];
+    let a1 = b_kept[r + 1u];
+    let a2 = b_kept[r + 2u];
+    let a3 = b_kept[r + 3u];
     let t = now();
     let slab = a1.z < 0.0;
     var lo = a1.x;
@@ -322,10 +330,10 @@ const TOOTH = array<vec3f, 36>(
 fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
     var out: Gear;
     out.at = GONE;
-    let g0 = b_scene[r0];
-    let g1 = b_scene[r0 + 1u];
-    let g2 = b_scene[r0 + 2u];
-    let g3 = b_scene[r0 + 3u];
+    let g0 = b_kept[r0];
+    let g1 = b_kept[r0 + 1u];
+    let g2 = b_kept[r0 + 2u];
+    let g3 = b_kept[r0 + 3u];
     let t = now();
     if t < g3.w + 0.5 { return out; }
     let o = g2.x;
@@ -468,17 +476,19 @@ struct Belt {
     // Its wares are painted on it.
     @location(4) @interpolate(flat) far: f32,
 }
-fn belt(r: u32, c: Cube, far: f32) -> Belt {
+fn belt(r: u32, id: u32, far: f32) -> Belt {
     var v: Belt;
     v.at = GONE;
-    let l0 = b_scene[r];
-    let l1 = b_scene[r + 1u];
-    let l2 = b_scene[r + 2u];
+    let l0 = b_kept[r];
+    let l1 = b_kept[r + 1u];
+    let l2 = b_kept[r + 2u];
     let u = saturate((now() - l1.z) / l1.w);
     if u <= 0.0 { return v; }
     let len = distance(l0.xy, l0.zw);
     let d = (l0.zw - l0.xy) / len;
     let n = vec2f(-d.y, d.x);
+    let e = eye().xz - l0.xy;
+    let c = near_face(id / 6u, vec3f(dot(e, n), eye().y - l1.x, dot(e, d) - len * u * 0.5), id % 6u);
     let on = (c.at.z * 0.5 + 0.5) * len * u;
     let q = l0.xy + d * on + n * c.at.x * l1.y;
     v.p = vec3f(q.x, l1.x - select(0.14, 0.0, c.at.y > 0.0), q.y);
@@ -489,9 +499,9 @@ fn belt(r: u32, c: Cube, far: f32) -> Belt {
     v.at = snap(clip(v.p));
     return v;
 }
-@vertex fn vs_belt(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 36u * 3u, any_face(id % 36u / 6u, id % 6u), 0.0); }
-@vertex fn vs_belt_far(@builtin(vertex_index) id: u32) -> Belt { return belt(base(5u) + id / 36u * 3u, any_face(id % 36u / 6u, id % 6u), 1.0); }
-@vertex fn vs_belt_flat(@builtin(vertex_index) id: u32) -> Belt { return belt(base(6u) + id / 6u * 3u, cube(1u, 1.0, id % 6u), 1.0); }
+@vertex fn vs_belt(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 18u * 3u, id % 18u, 0.0); }
+@vertex fn vs_belt_far(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 18u * 3u, id % 18u, 1.0); }
+@vertex fn vs_belt_flat(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 6u * 3u, id % 6u, 1.0); }
 @fragment fn fs_belt(v: Belt) -> @location(0) vec4f {
     let t = now();
     let f = max(fwidth(v.q.y), 1e-5);
@@ -526,23 +536,29 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
 @vertex fn vs_ware(@builtin(vertex_index) id: u32) -> Thing {
     var v: Thing;
     v.at = GONE;
-    let r = base(7u) + id / 30u * 3u;
-    let l0 = b_scene[r];
-    let l1 = b_scene[r + 1u];
-    let l2 = b_scene[r + 2u];
-    let c = any_face(id % 30u / 6u, id % 6u);
+    // Its belt, how far along it, its side and what it is.
+    let it = b_kept[base(5u) + id / 18u];
+    let r = base(4u) + u32(it.x) * 3u;
+    let l0 = b_kept[r];
+    let l1 = b_kept[r + 1u];
+    let speed = b_kept[r + 2u].x;
+    let size = 0.75 + l1.y * 0.9;
     let len = distance(l0.xy, l0.zw);
     let d = (l0.zw - l0.xy) / len;
-    let on = fract((l1.y + now() * l1.z) / len) * len;
-    let w = depth(vec3f(l0.x + d.x * on, l1.x, l0.y + d.y * on));
-    if now() < l2.x + 0.3 || on > len * saturate((now() - l2.x) / l2.y) || w < near() || focal() / w * px().y * 0.12 * l2.w < 0.45 { return v; }
+    let n = vec2f(-d.y, d.x);
+    let on = fract((it.y + now() * speed) / len) * len;
+    let at = l0.xy + d * on + n * it.z * l1.y * 0.44;
+    let w = depth(vec3f(at.x, l1.x, at.y));
+    if now() < l1.z + 0.3 || on > len * saturate((now() - l1.z) / l1.w) || w < near() || focal() / w * px().y * 0.12 * size < 0.45 { return v; }
     var h = vec3f(0.09, 0.08, 0.18);
-    if l1.w < 0.5 { h = vec3f(0.15, 0.05, 0.19); } else if l1.w < 1.5 { h = vec3f(0.1); } else if l1.w < 2.5 { h = vec3f(0.14, 0.04, 0.14); }
-    h *= l2.w;
+    if it.w < 0.5 { h = vec3f(0.15, 0.05, 0.19); } else if it.w < 1.5 { h = vec3f(0.1); } else if it.w < 2.5 { h = vec3f(0.14, 0.04, 0.14); }
+    h *= size;
+    let e = eye().xz - at;
+    let c = near_face(id % 18u / 6u, vec3f(dot(e, n), (eye().y - l1.x - h.y) / h.y, dot(e, d)), id % 6u);
     let l = c.at * h;
-    let q = l0.xy + d * (on + l.z) + vec2f(-d.y, d.x) * (l2.z + l.x);
+    let q = at + d * l.z + n * l.x;
     v.p = vec3f(q.x, l1.x + h.y + l.y, q.y);
-    v.c = ware(l1.w) * select(0.6, 1.0, c.n.y > 0.5);
+    v.c = ware(it.w) * select(0.6, 1.0, c.n.y > 0.5);
     v.at = clip(v.p);
     return v;
 }
@@ -551,12 +567,11 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
 @vertex fn vs_arm(@builtin(vertex_index) id: u32) -> Thing {
     var v: Thing;
     v.at = GONE;
-    let r = base(8u) + id / 150u * 2u;
-    let r0 = b_scene[r];
-    let r1 = b_scene[r + 1u];
-    let j = id % 150u;
-    let c = any_face(j / 30u, j % 6u);
-    let part = j % 30u / 6u;
+    let r = base(6u) + id / 90u * 2u;
+    let r0 = b_kept[r];
+    let r1 = b_kept[r + 1u];
+    let j = id % 90u;
+    let part = j / 18u;
     let k = ease((now() - r1.x) * 2.0);
     let w = depth(vec3f(r0.x, 0.2, r0.y));
     if k <= 0.0 || w < near() || focal() / w * px().y * r0.z < 2.0 { return v; }
@@ -584,6 +599,8 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
             paint = ware(r1.w);
         }
     }
+    let e = eye() - vec3f(r0.x, 0.2, r0.y);
+    let c = near_face(j % 18u / 6u, (vec3f(dot(e.xz, d), e.y, dot(e.xz, vec2f(-d.y, d.x))) / k - q) / h, j % 6u);
     let l = (q + c.at * h) * k;
     v.p = vec3f(r0.x + d.x * l.x - d.y * l.z, 0.2 + l.y, r0.y + d.y * l.x + d.x * l.z);
     v.c = paint * select(select(0.52, 0.7, c.n.x > 0.5), 1.0, c.n.y > 0.5);
@@ -593,9 +610,13 @@ struct Thing { @builtin(position) at: vec4f, @location(0) p: vec3f, @location(1)
 
 // ------------------------------------------------------------ agents
 struct Agent { g0: vec4f, g1: vec4f, g2: vec4f, g3: vec4f }
-fn agent(r: u32) -> Agent { return Agent(b_scene[r], b_scene[r + 1u], b_scene[r + 2u], b_scene[r + 3u]); }
+fn agent(r: u32) -> Agent { return Agent(b_kept[r], b_kept[r + 1u], b_kept[r + 2u], b_kept[r + 3u]); }
 fn trip(a: Agent, t: f32) -> f32 { return abs(fract(t * a.g1.y * 0.5 / distance(a.g0.xy, a.g0.zw) + a.g2.w) * 2.0 - 1.0); }
 fn flight(a: Agent, t: f32) -> f32 { return fract(t * 0.9 / (4.0 + distance(a.g0.xy, a.g0.zw) * 0.5) + a.g2.w) * 2.0; }
+// Row and all, for the ones each draw is of.
+fn local_(i: u32) -> Agent { return agent(base(7u) + i * 4u); }
+fn traveller(i: u32) -> Agent { return agent(base(8u) + i * 4u); }
+fn near_one(i: u32) -> Agent { return traveller(u32(b_scene[base(16u) + i / 4u][i % 4u])); }
 fn place(a: Agent, t: f32) -> vec3f {
     let g0 = a.g0;
     let g1 = a.g1;
@@ -647,18 +668,19 @@ struct Walker {
     // Part, seed, whether it is the giant.
     @location(3) @interpolate(flat) a: vec3f,
 }
-@vertex fn vs_agent(@builtin(vertex_index) id: u32) -> Walker {
+fn walker(a: Agent, j: u32) -> Walker {
     var v: Walker;
     v.at = GONE;
-    let a = agent(base(9u) + id / 150u * 4u);
-    let j = id % 150u;
-    let f = any_face(j / 30u, j % 6u);
-    let part = j % 30u / 6u;
+    let part = j / 18u;
     let t = now();
     let size = alive(a) * a.g1.w;
     let p = place(a, t);
-    let n = place(a, t + 0.04);
-    var d = n.xz - p.xz;
+    // Along an avenue it is always the same way (and at its end the next
+    // step is back at its start).
+    let avenue = a.g2.x > 0.5 && a.g2.x < 1.5;
+    var n = p;
+    if !avenue { n = place(a, t + 0.04); }
+    var d = select(n.xz - p.xz, a.g0.zw - a.g0.xy, avenue);
     if length(d) > 1e-5 { d = normalize(d); } else { d = vec2f(0.0, 1.0); }
     let w = depth(p);
     let flies = a.g2.x > 2.5;
@@ -678,6 +700,8 @@ struct Walker {
         if flies { c = vec3f(s * 0.62, 0.86, 0.0); h = vec3f(0.3, 0.03, 0.3); } else { c = vec3f(s * 0.2, 0.14, -s * step_); h = vec3f(0.11, 0.14, 0.13); }
     } else { c = select(vec3f(0.0, 0.68, 0.72), vec3f(0.0, 0.02, 0.0), flies); h = vec3f(0.3); }
     if part < 2u || carries { c.y += abs(step_) * 0.25; }
+    let e = eye() - p;
+    let f = near_face(j % 18u / 6u, (vec3f(dot(e.xz, vec2f(d.y, -d.x)), e.y, dot(e.xz, d)) / size - c) / h, j % 6u);
     let l = (c + f.at * h) * size;
     v.p = vec3f(p.x + d.y * l.x + d.x * l.z, p.y + l.y, p.z - d.x * l.x + d.y * l.z);
     v.l = f.at;
@@ -686,6 +710,8 @@ struct Walker {
     v.at = clip(v.p);
     return v;
 }
+@vertex fn vs_local(@builtin(vertex_index) id: u32) -> Walker { return walker(local_(id / 90u), id % 90u); }
+@vertex fn vs_traveller(@builtin(vertex_index) id: u32) -> Walker { return walker(near_one(id / 90u), id % 90u); }
 @fragment fn fs_agent(v: Walker) -> @location(0) vec4f {
     let part = v.a.x;
     var shine = select(0.78, 0.94, v.n.z > 0.5);
@@ -704,7 +730,7 @@ struct Shade { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1)
 @vertex fn vs_shadow(@builtin(vertex_index) id: u32) -> Shade {
     var v: Shade;
     v.at = GONE;
-    let a = agent(base(10u) + id / 6u * 4u);
+    let a = near_one(id / 6u);
     if a.g2.x > 1.5 { return v; }
     v.q = corner(id % 6u);
     let p = place(a, now()).xz + (v.q * vec2f(0.89, 0.67) + vec2f(0.19, 0.05)) * a.g1.w;
@@ -716,12 +742,11 @@ struct Shade { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1)
     return veil(vec3f(0.01, 0.02, 0.04), v.a * (1.0 - smoothstep(0.25, 1.0, dot(v.q, v.q))), v.at);
 }
 struct Dot { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) g: f32, @location(2) @interpolate(flat) small: f32 }
-@vertex fn vs_glow(@builtin(vertex_index) id: u32) -> Dot {
+fn dot_of(a: Agent, id: u32) -> Dot {
     var v: Dot;
     v.at = GONE;
-    let a = agent(base(11u) + id / 6u * 4u);
     let t = now();
-    v.q = corner(id % 6u);
+    v.q = corner(id);
     let k = alive(a) * a.g1.w;
     if k <= 0.0 { return v; }
     let p = place(a, select(t - 1.6 * (1.0 - smoothstep(26.0, 30.0, t)), min(t, 24.4), t < 26.0));
@@ -738,6 +763,8 @@ struct Dot { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) @
     v.g *= smoothstep(21.32, 23.48, t);
     return v;
 }
+@vertex fn vs_glow(@builtin(vertex_index) id: u32) -> Dot { return dot_of(traveller(id / 6u), id % 6u); }
+@vertex fn vs_glow_local(@builtin(vertex_index) id: u32) -> Dot { return dot_of(local_(id / 6u), id % 6u); }
 @fragment fn fs_glow(v: Dot) -> @location(0) vec4f {
     let a = max(0.0, 1.0 - length(v.q));
     let c = YEL * select(a * a, 1.0, v.small > 0.5) * v.g;
@@ -753,7 +780,7 @@ struct Dot { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) @
 struct Part { @builtin(position) at: vec4f, @location(0) n: vec3f, @location(1) l: vec3f, @location(2) @interpolate(flat) paint: f32 }
 @vertex fn vs_courier(@builtin(vertex_index) id: u32) -> Part {
     var v: Part;
-    let r = base(12u) + id / 36u * 2u;
+    let r = base(14u) + id / 36u * 2u;
     let c0 = b_scene[r];
     let c1 = b_scene[r + 1u];
     let c = any_face(id % 36u / 6u, id % 6u);
@@ -881,9 +908,9 @@ struct Spark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: 
 @vertex fn vs_light(@builtin(vertex_index) id: u32) -> Shade {
     var v: Shade;
     v.at = GONE;
-    let r = base(13u) + id / 6u * 2u;
-    let c0 = b_scene[r];
-    let c1 = b_scene[r + 1u];
+    let r = base(9u) + id / 6u * 2u;
+    let c0 = b_kept[r];
+    let c1 = b_kept[r + 1u];
     let t = now();
     let q = clip(vec3f(c0.x, min(c0.y, 2.0), c0.z));
     if t < c1.x || q.w < near() || q.w > 62.0 + 0.9 * reach() { return v; }
@@ -900,10 +927,10 @@ struct Smoke { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1)
 @vertex fn vs_smoke(@builtin(vertex_index) id: u32) -> Smoke {
     var v: Smoke;
     v.at = GONE;
-    let i = base(14u) + id / 6u * 3u;
-    let c0 = b_scene[i];
-    let c1 = b_scene[i + 1u];
-    let c2 = b_scene[i + 2u];
+    let i = base(10u) + id / 6u * 3u;
+    let c0 = b_kept[i];
+    let c1 = b_kept[i + 1u];
+    let c2 = b_kept[i + 2u];
     let t = now();
     let l = fract(t * 0.16 + c2.x);
     let r = c0.w * (1.0 + l * 5.0);
@@ -937,6 +964,10 @@ struct Bay {
     @location(2) @interpolate(flat) a: vec4f,
     // Half its size, its age.
     @location(3) @interpolate(flat) b: vec3f,
+    // Its paint; and how awake it is, how far it has stepped back, the
+    // flash as it's finished and how much of it all shows.
+    @location(4) @interpolate(flat) paint: vec3f,
+    @location(5) @interpolate(flat) mood: vec4f,
 }
 // Shutters fold in ranks from the outside in. The blue and white surfaces
 // become the first horizontal stroke, then retract.
@@ -954,10 +985,10 @@ fn shutter(at: vec4f, p: vec2f) -> vec4f {
 @vertex fn vs_bay(@builtin(vertex_index) id: u32) -> Bay {
     var v: Bay;
     v.at = GONE;
-    let i = base(16u) + id / 6u * 3u;
-    let plot = b_scene[i];
-    let pad = b_scene[i + 1u];
-    let data = b_scene[i + 2u];
+    let i = base(11u) + id / 6u * 3u;
+    let plot = b_kept[i];
+    let pad = b_kept[i + 1u];
+    let data = b_kept[i + 2u];
     let t = now();
     let ready = ease((t - plot.w) / 0.46);
     if ready <= 0.0 { return v; }
@@ -969,8 +1000,29 @@ fn shutter(at: vec4f, p: vec2f) -> vec4f {
     let y = (0.012 + smoothstep(51.25 + data.y * 0.9, 53.65, t) * (0.34 + data.w)) * (1.0 - smoothstep(53.66, 54.98, t));
     v.a = vec4f(data.xyz, ready);
     v.b = vec3f(half, t - plot.w);
+    v.paint = mix(steel(), white(), 0.45);
+    if data.y < 0.33 { v.paint = blue(); } else if data.y < 0.59 { v.paint = steel(); } else if data.y < 0.84 { v.paint = plate(); }
+    let wake = smoothstep(16.75, 19.55, t);
+    // A finished machine steps back, so the builders are what you see.
+    v.mood = vec4f(wake, 0.56 * smoothstep(0.5, 1.7, v.b.z) * wake * (1.0 - smoothstep(26.1, 27.0, t)), 0.85 * (1.0 - smoothstep(0.0, 0.45, v.b.z - 0.2)), smoothstep(16.3, 17.4, t));
     v.at = shutter(snap(clip(vec3f(v.world.x, y, v.world.y))), c);
     return v;
+}
+// What passes over the plan once its machines are made.
+fn waves(under: vec3f, far: f32, r: f32) -> vec3f {
+    let t = now();
+    var c = under + blue() * max(0.0, 1.0 - abs(far - 76.0 * (t - 22.25)) * 0.076) * 0.73;
+    // (The far ones fall silent first.)
+    if t < 24.06 { return c; }
+    let lock = smoothstep(24.63, 25.35, t + min(far * 0.005, 0.57));
+    let release = smoothstep(26.1, 26.8, t - far * 0.014);
+    c = mix(c, ground(), (lock - release) * 0.91);
+    c += blue() * exp(-abs(far - 74.0 * (t - 26.38)) * 0.113) * 0.8;
+    c = mix(c, ground(), 0.82 * smoothstep(26.75, 28.7, t - far * 0.009));
+    // The last live cell sets off the wave.
+    let pulse = smoothstep(24.4, 25.5, t) * (1.0 - smoothstep(26.1, 27.2, t));
+    c += pulse * (blue() * 0.56 * exp(-far * 0.26) + edge() * 0.44 * step(far, 4.0) * step(0.67, r));
+    return c;
 }
 fn print_bay(v: Bay, density: vec2f) -> vec3f {
     let t = now();
@@ -985,17 +1037,16 @@ fn print_bay(v: Bay, density: vec2f) -> vec3f {
     let front = p.y * 0.5 + 0.5;
     if front > v.a.w { return ground(); }
     let clock = min(t, 24.4);
-    let wake = smoothstep(16.75, 19.55, t);
     let ink = mix(steel(), white(), 0.45);
+    let paint = v.paint;
     var c = mix(ground(), plate(), 0.76);
-    var paint = ink;
-    if seed < 0.33 { paint = blue(); } else if seed < 0.59 { paint = steel(); } else if seed < 0.84 { paint = plate(); }
     if ed < 1.0 { c = mix(steel(), ink, 0.52); }
     else if r < 0.81 {
         c = mix(plate(), paint, 0.77);
         if k < 0.5 {
             let a = length(p);
-            let teeth = 0.67 + 0.10 * step(0.5, fract(atan2(p.y, p.x) * 1.90986 + clock * (v.a.z + 0.5)));
+            var teeth = 0.67;
+            if a > 0.67 && a < 0.77 { teeth += 0.10 * step(0.5, fract(atan2(p.y, p.x) * 1.90986 + clock * (v.a.z + 0.5))); }
             if a > teeth { c = ground(); }
             else if a < 0.104 { c = white(); }
             else if a < 0.23 { c = plate(); }
@@ -1013,27 +1064,20 @@ fn print_bay(v: Bay, density: vec2f) -> vec3f {
     let d = min(size.x, size.y);
     if d > 10.0 && abs(p.x) < 0.32 && p.y < -0.64 && p.y > -0.84 { c = white(); }
     if d > 22.0 && abs(p.x) > 0.68 && abs(p.y) > 0.68 && ed > 1.0 { c = ink; }
-    var first = ground();
-    if ed < 1.5 { first = white(); } else if ed < 3.0 { first = blue(); }
-    c = mix(first, c, wake);
-    // A finished machine steps back, so the builders are what you see.
-    c = mix(c, ground(), 0.56 * smoothstep(0.5, 1.7, v.b.z) * wake * (1.0 - smoothstep(26.1, 27.0, t)));
-    c = mix(c, blue(), 0.85 * (1.0 - smoothstep(0.0, 0.45, v.b.z - 0.2)));
+    if v.mood.x < 1.0 {
+        var first = ground();
+        if ed < 1.5 { first = white(); } else if ed < 3.0 { first = blue(); }
+        c = mix(first, c, v.mood.x);
+    }
+    c = mix(mix(c, ground(), v.mood.y), blue(), v.mood.z);
     if v.a.w < 1.0 && abs(front - v.a.w) * size.y < 2.0 { c = white(); }
     let far = length(v.world);
     // One last ripple. The outside falls silent first, leaving only the
     // launch cell powered.
-    c += blue() * max(0.0, 1.0 - abs(far - 76.0 * (t - 22.25)) * 0.076) * 0.73;
-    let lock = smoothstep(24.63, 25.35, t + min(far * 0.005, 0.57));
-    let release = smoothstep(26.1, 26.8, t - far * 0.014);
-    c = mix(c, ground(), (lock - release) * 0.91);
-    c += blue() * exp(-abs(far - 74.0 * (t - 26.38)) * 0.113) * 0.8;
-    c = mix(c, ground(), 0.82 * smoothstep(26.75, 28.7, t - far * 0.009));
-    // The last live cell sets off the wave.
-    let pulse = smoothstep(24.4, 25.5, t) * (1.0 - smoothstep(26.1, 27.2, t));
-    c += pulse * (blue() * 0.56 * exp(-far * 0.26) + edge() * 0.44 * step(far, 4.0) * step(0.67, r));
-    let fog = haziness(vec3f(v.world.x, 0.0, v.world.y)) * smoothstep(28.0, 30.0, t) * (1.0 - smoothstep(50.0, 51.25, t));
-    return mix(mix(ground(), c, smoothstep(16.3, 17.4, t)), mix(ground(), sky(), 0.42), fog);
+    if t > 22.0 { c = waves(c, far, r); }
+    var fog = 0.0;
+    if t > 28.0 && t < 51.25 { fog = haziness(vec3f(v.world.x, 0.0, v.world.y)) * smoothstep(28.0, 30.0, t) * (1.0 - smoothstep(50.0, 51.25, t)); }
+    return mix(mix(ground(), c, v.mood.w), mix(ground(), sky(), 0.42), fog);
 }
 @fragment fn fs_bay(v: Bay) -> @location(0) vec4f {
     return solid(print_bay(v, max(fwidth(v.l), vec2f(1e-5))), v.at);
@@ -1123,7 +1167,7 @@ fn word(p: vec2f) -> f32 {
 fn seal(v: Bay, density: vec2f, wide: vec2f) -> vec4f {
     let t = now();
     var under = ground();
-    if t < 55.13 { under = print_bay(v, density); }
+    if t < 54.95 { under = print_bay(v, density); }
     let f = max(0.001, length(wide) * 0.7071);
     let p = v.world;
     let far = length(p);
@@ -1136,7 +1180,8 @@ fn seal(v: Bay, density: vec2f, wide: vec2f) -> vec4f {
     c = mix(c, INK, smoothstep(52.28, 54.64, t - 0.45 * v.a.z + 0.003 * far));
     // The mark lands: one blue wave runs out over the edges of the roofs.
     let hit = t - 54.95;
-    let wave = step(0.0, hit) * exp(-abs(far - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit));
+    var wave = 0.0;
+    if hit >= 0.0 && hit < 1.5 { wave = exp(-abs(far - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit)); }
     let s = (v.b.xy - abs(v.l)) / f;
     c += blue() * wave * (0.13 + 0.95 * step(min(s.x, s.y), 1.6));
     let z = mix(p - v.l, p, smoothstep(53.36, 54.93, t));
@@ -1161,6 +1206,32 @@ fn seal(v: Bay, density: vec2f, wide: vec2f) -> vec4f {
 @fragment fn fs_seal(v: Bay) -> @location(0) vec4f {
     return solid(seal(v, max(fwidth(v.l), vec2f(1e-5)), fwidth(v.world)).xyz, v.at);
 }
+// The mark once its panels are welded: the same picture, with all that is
+// over left out.
+@fragment fn fs_mark(v: Bay) -> @location(0) vec4f {
+    let p = v.world;
+    let f = max(0.001, length(fwidth(p)) * 0.7071);
+    var c = INK;
+    let hit = now() - 54.95;
+    if hit < 1.5 {
+        let wave = exp(-abs(length(p) - 118.0 * hit) * 0.075) * (1.0 - smoothstep(0.7, 1.5, hit));
+        let s = (v.b.xy - abs(v.l)) / f;
+        c += blue() * wave * (0.13 + 0.95 * step(min(s.x, s.y), 1.6));
+    }
+    if abs(p.y) > 56.0 || abs(p.x) > 135.0 { return vec4f(c, 1.0); }
+    var d: f32;
+    var paint = PAPER;
+    if p.x < -12.0 {
+        let q = svg(p);
+        let e = rings(q);
+        d = max(max(e.y, -e.z + 0.35), e.x) * 1.87;
+        if d < f { paint = enamel(q, f / 1.87); }
+    } else if p.x < 11.0 {
+        d = max(abs(p.x + 0.5) - 0.5, abs(p.y) - 44.25);
+        paint = vec3f(161.0, 167.0, 179.0) / 255.0;
+    } else { d = word(p); }
+    return vec4f(mix(c, paint, line(d, f)), 1.0);
+}
 @fragment fn fs_shutter(v: Bay) -> @location(0) vec4f {
     let c = seal(v, max(fwidth(v.l), vec2f(1e-5)), fwidth(v.world));
     if c.w == 0.0 { discard; }
@@ -1171,9 +1242,9 @@ struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location
 @vertex fn vs_crowd(@builtin(vertex_index) id: u32) -> Gold {
     var v: Gold;
     v.at = GONE;
-    let i = base(17u) + id / 6u * 2u;
-    let path = b_scene[i];
-    let m = b_scene[i + 1u];
+    let i = base(12u) + id / 6u * 2u;
+    let path = b_kept[i];
+    let m = b_kept[i + 1u];
     let t = now();
     let age = t - 50.7 - 0.74 * m.x - 0.31 * m.w;
     let u = ease(age / 3.16);
@@ -1203,6 +1274,11 @@ struct Gold { @builtin(position) at: vec4f, @location(0) world: vec2f, @location
 @fragment fn fs_crowd(v: Gold) -> @location(0) vec4f {
     let q = svg(v.world);
     let aa = max(length(fwidth(q)) * 0.53, 0.002);
+    if v.a.x == 0.0 {
+        let c = YEL * (0.72 + 0.4 * v.a.y);
+        if !art() { return vec4f(c, v.a.z); }
+        return vec4f(nearest(c + (bayer(v.at) - 0.5) * 0.05), step(0.5, v.a.z));
+    }
     let e = rings(q);
     let cover = line(max(e.x, min(-e.y, max(e.z + 0.35, 0.35 - e.w))), aa);
     let c = mix(YEL * (0.72 + 0.4 * v.a.y), rim(q, e, aa), v.a.x);

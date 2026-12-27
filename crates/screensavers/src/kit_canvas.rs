@@ -250,12 +250,14 @@ impl Canvas for KitCanvas<'_, '_> {
         self.push(Cmd::DesktopTriangles(triangles, kit::Rgba { r: light, g: light, b: light, a: 1.0 }.into()));
     }
 
-    fn shade_pixels(&self, rect: Rect, pixel: u32, shader: &'static str, data: &[[f32; 4]], draws: &[crate::ShadeDraw]) -> bool {
-        let draws = draws
+    fn shade_scene(&self, rect: Rect, scene: &crate::Shading) -> bool {
+        let draws = scene
+            .draws
             .iter()
             .map(|d| kit::ShadeDraw {
                 vertex: d.vertex,
                 fragment: d.fragment,
+                first: d.first,
                 count: d.count,
                 blend: match d.blend {
                     crate::ShadeBlend::Opaque => kit::ShadeBlend::Opaque,
@@ -264,7 +266,7 @@ impl Canvas for KitCanvas<'_, '_> {
                 },
             })
             .collect();
-        self.push(Cmd::Shade(b(rect), Arc::new(kit::ShadePicture { shader, pixel, data: data.into(), draws })));
+        self.push(Cmd::Shade(b(rect), Arc::new(kit::ShadePicture { shader: scene.shader, pixel: scene.pixel, ground: scene.ground, kept: scene.kept.cloned(), data: scene.data.into(), draws })));
         true
     }
 
