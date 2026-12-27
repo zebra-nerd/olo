@@ -183,7 +183,7 @@ fn blackout(t: f64, event: Event) -> f64 {
 }
 
 /// The tiles in view, the nearest first: what they hide costs nothing.
-fn tiles_seen(c: &Camera, height: f64, tiles: &[Tile], far_margin: f64) -> Vec<Seen> {
+fn tiles_seen(c: &Camera, height: f64, tiles: &[Tile]) -> Vec<Seen> {
     let mut seen = Vec::new();
     let near = |v: f64, lo: f64, hi: f64| (lo - v).max(0.0).max(v - hi);
     for (tile, holds) in tiles.iter().enumerate() {
@@ -206,7 +206,7 @@ fn tiles_seen(c: &Camera, height: f64, tiles: &[Tile], far_margin: f64) -> Vec<S
         let (dx, dy, dz) = (near(ex, x0, x1), (ey - 5.0).max(0.0), near(ez, z0, z1));
         let d = if c.deep == 0.0 { c.far } else { (dx * dx + dy * dy + dz * dz).sqrt().max(1.0) };
         // Farther than the last visible haze, all is sunk in blue.
-        if c.deep > 0.92 && d > c.far + far_margin {
+        if c.deep > 0.92 && d > c.far + 165.0 {
             continue;
         }
         seen.push(Seen { tile, scale: c.focal * height / 2.0 / d });
@@ -364,7 +364,7 @@ impl Factory {
     /// The opening's rectangles on a picture of this size.
     fn ink(&mut self, t: f64, [w, h]: [f64; 2], c: &Camera) {
         let [line, ground, gold, blue, steel] = [colours::LINE, colours::GROUND, colours::GOLD, colours::BLUE, colours::STEEL].map(hex);
-        opening::draw(&mut self.ink, t, w, h, c.half, &opening::Palette { line, ground, gold, blue, steel }, self.mode == Mode::Economic);
+        opening::draw(&mut self.ink, t, w, h, c.half, &opening::Palette { line, ground, gold, blue, steel });
     }
 
     /// This frame's own rows of a kind start here.
@@ -393,12 +393,8 @@ impl Factory {
         let art = self.mode != Mode::Ultra && in_3d;
         // What is worth drawing is a matter of the picture's own rows, not
         // of the display's: 4K shows the same ones, larger.
-        let q = if in_3d {
-            if eco { 0.42 } else { 0.325 * (h as f64 / ROWS).round().max(1.0) }
-        } else {
-            1.0
-        };
-        let body = if t < 26.6 { 1e5 } else if eco { 18.0 * q } else { 12.0 * q };
+        let q = if in_3d { 0.325 * (h as f64 / ROWS).round().max(1.0) } else { 1.0 };
+        let body = if t < 26.6 { 1e5 } else { 12.0 * q };
         let aspect = w as f64 / h as f64;
         let height = h as f64;
         let c = Camera::new(&self.show.route, t, aspect);
@@ -415,11 +411,10 @@ impl Factory {
             }
         }
         self.header(t, &c, [w as f64, height], art, body);
-        // (Flat again as the mark forms, from above: that isn't the plan.)
-        let plan = t < 30.0 && c.deep == 0.0;
-        let far_margin = if eco { 95.0 } else { 165.0 };
+        // (The camera is as straight above when the mark forms.)
+        let plan = t < TILT;
         let seen = match &self.show.world {
-            Some(world) if (16.25..=53.7).contains(&t) => tiles_seen(&c, height, &world.tiles, far_margin),
+            Some(world) if (16.25..=53.7).contains(&t) => tiles_seen(&c, height, &world.tiles),
             _ => Vec::new(),
         };
         // Layers whose draw order does not affect visibility sort by tile so
@@ -461,13 +456,12 @@ impl Factory {
                 self.put("vs_courier", "fs_courier", 0, n * 24, Opaque);
             }
             if eco {
-                self.listed(Of::BoxList, |w| &w.boxes, &seen, 4.0, ["vs_box_listed", "fs_box"], 12);
+                self.listed(Of::BoxList, |w| &w.boxes, &seen, 3.4, ["vs_box_listed", "fs_box"], 12);
             } else {
                 self.tiles(|w| &w.boxes, &seen_box, any.clone(), 3.4, ["vs_box", "fs_box"], 12, Opaque);
             }
             self.tiles(|w| &w.cargo, &seen_tile, 68.0 * q..inf, 0.0, ["vs_ware", "fs_thing"], 12, Opaque);
-            let drum_min = if eco { 42.0 * q } else { 28.0 * q };
-            self.tiles(|w| &w.drums, &seen_tile, any.clone(), drum_min, ["vs_drum", "fs_drum"], 72, Opaque);
+            self.tiles(|w| &w.drums, &seen_tile, any.clone(), 28.0 * q, ["vs_drum", "fs_drum"], 72, Opaque);
             self.tiles(|w| &w.arms, &seen_tile, 52.0 * q..inf, 0.0, ["vs_arm", "fs_thing"], 60, Opaque);
             self.tiles(|w| &w.locals, &seen_tile, body / 0.37..inf, 0.0, ["vs_local", "fs_agent"], 60, Opaque);
             if want_near {
@@ -513,7 +507,7 @@ impl Factory {
             let [low, near_b] = if plan {
                 [inf; 2]
             } else {
-                [if eco { 26.0 } else { 14.0 } * q, 48.0 * q]
+                [14.0 * q, 48.0 * q]
             };
             let belt_fs = if plan { "fs_plan_belt" } else { "fs_belt" };
             let belt_seen = if plan || eco { &seen_tile } else { &seen };
@@ -530,7 +524,7 @@ impl Factory {
         }
         if hardware {
             if eco {
-                self.listed(Of::CardList, |w| &w.cards, &seen, 10.0 * q, ["vs_card_listed", "fs_card"], 4);
+                self.listed(Of::CardList, |w| &w.cards, &seen, 8.0 * q, ["vs_card_listed", "fs_card"], 4);
             } else {
                 self.tiles(|w| &w.cards, &seen_tile, any.clone(), 8.0 * q, ["vs_card", "fs_card"], 4, Opaque);
             }
@@ -562,9 +556,7 @@ impl Factory {
                 self.put("vs_light", "fs_light", 0, n * 4, Additive);
             }
             if t > 21.3 && t < 53.7 {
-                if !eco {
-                    self.tiles(|w| &w.locals, &seen_tile, any, 0.0, ["vs_glow_local", "fs_glow"], 4, Additive);
-                }
+                self.tiles(|w| &w.locals, &seen_tile, any, 0.0, ["vs_glow_local", "fs_glow"], 4, Additive);
                 let ids = std::mem::take(&mut self.glow_ids);
                 let n = self.pack_indices(Of::Glow, &ids);
                 self.glow_ids = ids;

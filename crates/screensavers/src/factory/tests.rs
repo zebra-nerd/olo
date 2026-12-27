@@ -68,6 +68,8 @@ fn a_minute_of_frames_stays_in_its_data() {
                     // straight above them as it is over the plan.
                     let bays = f.draws.iter().filter(|d| d.vertex == "vs_bay" && (51.25..54.95).contains(&f.time));
                     assert!(bays.clone().all(|d| d.fragment == "fs_seal"), "{mode:?} {number} at {}", f.time);
+                    // The plan has no depth, palette or dither of its own.
+                    assert!(f.time < 26.0 || f.draws.iter().all(|d| !d.fragment.starts_with("fs_plan")), "{mode:?} {number} at {}", f.time);
                     for d in &f.draws {
                         let (each, there) = match d.vertex {
                             "vs_ring" => (1008, world.wheels.1),
