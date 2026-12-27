@@ -61,6 +61,27 @@ pub struct ShadeDraw {
     pub quads: bool,
 }
 
+/// A draw a scene will come to, and the kind of scene it will be in: made
+/// ready ahead, so no frame waits for its shaders.
+#[derive(Clone, Copy, Debug)]
+pub struct ShadeSoon {
+    pub draw: ShadeDraw,
+    pub depth: bool,
+    pub samples: u32,
+    pub fxaa: bool,
+    pub shadowed: bool,
+    pub casts: bool,
+}
+
+/// What a scene's things cast their shadows into: square maps of depth, side
+/// by side in `t_shadow`, which the scene's shaders read by `s_shadow`.
+#[derive(Clone, Copy)]
+pub struct Shadows<'a> {
+    pub size: u32,
+    /// What each map draws (an empty fragment name draws depth alone).
+    pub maps: &'a [Vec<ShadeDraw>],
+}
+
 /// A scene for [`Canvas::shade_scene`].
 #[derive(Clone, Copy)]
 pub struct Shading<'a> {
@@ -87,6 +108,8 @@ pub struct Shading<'a> {
     /// This frame's own rows (b_scene).
     pub data: &'a [[f32; 4]],
     pub draws: &'a [ShadeDraw],
+    pub shadows: Option<Shadows<'a>>,
+    pub soon: &'a [ShadeSoon],
 }
 
 /// What a module draws with: a toolkit's painter, clipped to the frame.
@@ -96,7 +119,10 @@ pub trait Canvas {
     /// Draw a scene in the device pixels of `r` with the supplied WGSL
     /// program. The caller draws a simpler version on a canvas without it.
     fn shade(&self, r: Rect, shader: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
-        self.shade_scene(r, &Shading { shader, pixel: 1, depth: true, samples: 1, fxaa: false, render_size: None, viewport_scale: false, ground: [0.0; 3], kept: None, data, draws })
+        self.shade_scene(
+            r,
+            &Shading { shader, pixel: 1, depth: true, samples: 1, fxaa: false, render_size: None, viewport_scale: false, ground: [0.0; 3], kept: None, data, draws, shadows: None, soon: &[] },
+        )
     }
     /// The same with larger pixels or with data that stays on the GPU.
     fn shade_scene(&self, _r: Rect, _scene: &Shading) -> bool {

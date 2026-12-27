@@ -4,12 +4,15 @@
 //! clips it, moves it, or redraws only part of it.
 
 use crate::{
-    AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, DevicePixels, PaintSurface, PolychromeSprite, ScaledPixels, Scene, ShadeBlend, ShadeDraw, ShadePicture, SurfaceFrame, TileId,
-    size,
+    AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, DevicePixels, PaintSurface, PolychromeSprite, ScaledPixels, Scene, ShadeBlend, ShadeDraw, ShadePicture, ShadeShadows, ShadeSoon,
+    SurfaceFrame, TileId, size,
 };
 use blade_graphics as gpu;
 use blade_util::BufferBelt;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, channel},
+};
 
 const COLOUR: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
@@ -18,6 +21,12 @@ const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 struct Inputs {
     b_scene: gpu::BufferPiece,
     b_kept: gpu::BufferPiece,
+}
+
+#[derive(blade_macros::ShaderData)]
+struct ShadowInputs {
+    t_shadow: gpu::TextureView,
+    s_shadow: gpu::Sampler,
 }
 
 #[derive(blade_macros::ShaderData)]
@@ -142,29 +151,42 @@ struct Kept {
     used: bool,
 }
 
-struct Program {
-    source: &'static str,
-    shader: gpu::Shader,
-    passes: Vec<(ShadeDraw, gpu::TextureFormat, bool, u32, gpu::RenderPipeline)>,
+/// What a pipeline is made for.
+#[derive(Clone, Copy, Debug)]
+struct Kind {
+    draw: ShadeDraw,
+    /// None for what casts shadows: depth is all it draws.
+    format: Option<gpu::TextureFormat>,
+    depth: bool,
+    samples: u32,
+    shadowed: bool,
 }
 
-impl Program {
-    fn prepare(&mut self, gpu: &gpu::Context, draw: ShadeDraw, format: gpu::TextureFormat, depth: bool, samples: u32) -> usize {
+impl PartialEq for Kind {
+    /// (Counts change with the picture's size and the amount in view.)
+    fn eq(&self, o: &Kind) -> bool {
+        (self.draw.vertex, self.draw.fragment, self.draw.blend, self.format, self.depth, self.samples, self.shadowed)
+            == (o.draw.vertex, o.draw.fragment, o.draw.blend, o.format, o.depth, o.samples, o.shadowed)
+    }
+}
+
+impl Kind {
+    fn pipeline(&self, gpu: &gpu::Context, shader: &gpu::Shader) -> gpu::RenderPipeline {
         use gpu::ShaderData as _;
-        // Counts change with the picture's size and the amount in view.
-        if let Some(i) = self.passes.iter().position(|(d, f, dp, s, _)| (d.vertex, d.fragment, d.blend, *f, *dp, *s) == (draw.vertex, draw.fragment, draw.blend, format, depth, samples)) {
-            return i;
-        }
+        let Kind { draw, format, depth, samples, shadowed } = *self;
         let blend = match draw.blend {
             ShadeBlend::Opaque | ShadeBlend::AlphaToCoverage => None,
             ShadeBlend::Alpha => Some(gpu::BlendState::ALPHA_BLENDING),
             ShadeBlend::Additive => Some(gpu::BlendState::ADDITIVE),
         };
         let depth_write = matches!(draw.blend, ShadeBlend::Opaque | ShadeBlend::AlphaToCoverage);
-        let pipeline = gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+        let targets = format.map(|format| gpu::ColorTargetState { format, blend, write_mask: gpu::ColorWrites::COLOR });
+        let (inputs, shadows) = (Inputs::layout(), ShadowInputs::layout());
+        let layouts: &[&gpu::ShaderDataLayout] = if shadowed { &[&inputs, &shadows] } else { &[&inputs] };
+        gpu.create_render_pipeline(gpu::RenderPipelineDesc {
             name: draw.vertex,
-            data_layouts: &[&Inputs::layout()],
-            vertex: self.shader.at(draw.vertex),
+            data_layouts: layouts,
+            vertex: shader.at(draw.vertex),
             vertex_fetches: &[],
             primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: depth.then_some(gpu::DepthStencilState {
@@ -174,12 +196,139 @@ impl Program {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            fragment: Some(self.shader.at(draw.fragment)),
-            color_targets: &[gpu::ColorTargetState { format, blend, write_mask: gpu::ColorWrites::COLOR }],
+            fragment: (!draw.fragment.is_empty()).then(|| shader.at(draw.fragment)),
+            color_targets: targets.as_slice(),
             multisample_state: gpu::MultisampleState { sample_count: samples, alpha_to_coverage: samples > 1 && draw.blend == ShadeBlend::AlphaToCoverage, ..Default::default() },
-        });
-        self.passes.push((draw, format, depth, samples, pipeline));
+        })
+    }
+}
+
+/// Pipelines on their way from the thread that makes them.
+struct Coming {
+    of: Box<[ShadeSoon]>,
+    direct: Option<gpu::TextureFormat>,
+    left: Vec<Kind>,
+    made: Receiver<(Kind, gpu::RenderPipeline)>,
+}
+
+struct Program {
+    source: &'static str,
+    shader: gpu::Shader,
+    passes: Vec<(Kind, gpu::RenderPipeline)>,
+    coming: Option<Coming>,
+}
+
+impl Program {
+    fn prepare(&mut self, gpu: &gpu::Context, kind: Kind) -> usize {
+        if let Some(i) = self.passes.iter().position(|(k, _)| *k == kind) {
+            return i;
+        }
+        // One under way is sooner waited for than made twice.
+        while let Some(coming) = &mut self.coming
+            && coming.left.contains(&kind)
+        {
+            let Ok((made, pipeline)) = coming.made.recv() else {
+                coming.left.clear();
+                break;
+            };
+            coming.left.retain(|k| *k != made);
+            self.passes.push((made, pipeline));
+            if made == kind {
+                return self.passes.len() - 1;
+            }
+        }
+        self.passes.push((kind, kind.pipeline(gpu, &self.shader)));
         self.passes.len() - 1
+    }
+
+    /// Have what the picture will come to made by a thread, once.
+    fn ahead(&mut self, gpu: &Arc<gpu::Context>, of: &[ShadeSoon], direct: Option<gpu::TextureFormat>) {
+        if let Some(coming) = &mut self.coming {
+            while let Ok((kind, pipeline)) = coming.made.try_recv() {
+                coming.left.retain(|k| *k != kind);
+                self.passes.push((kind, pipeline));
+            }
+            if (*coming.of == *of && coming.direct == direct) || !coming.left.is_empty() {
+                return;
+            }
+        }
+        let mut left: Vec<Kind> = Vec::new();
+        for s in of.iter() {
+            let samples = if s.casts { 1 } else { supported_samples(gpu, s.samples) };
+            let format = if samples == 1 && s.fxaa { COLOUR } else { direct.unwrap_or(COLOUR) };
+            let kind = Kind { draw: s.draw, format: (!s.casts).then_some(format), depth: s.depth, samples, shadowed: s.shadowed && !s.casts };
+            if !left.contains(&kind) && !self.passes.iter().any(|(k, _)| *k == kind) {
+                left.push(kind);
+            }
+        }
+        let (send, made) = channel();
+        let (context, source, kinds) = (gpu.clone(), self.source, left.clone());
+        let thread = std::thread::Builder::new().name("shaders".into()).spawn(move || {
+            let shader = context.create_shader(gpu::ShaderDesc { source });
+            for kind in kinds {
+                if let Err(unsent) = send.send((kind, kind.pipeline(&context, &shader))) {
+                    // The window went first.
+                    let (_, mut pipeline) = unsent.0;
+                    context.destroy_render_pipeline(&mut pipeline);
+                    return;
+                }
+            }
+        });
+        // (Without a thread each is made when its draw comes.)
+        if thread.is_err() {
+            left.clear();
+        }
+        self.coming = Some(Coming { of: of.into(), direct, left, made });
+    }
+
+    fn destroy(mut self, gpu: &gpu::Context) {
+        if let Some(coming) = self.coming.take() {
+            self.passes.extend(coming.made.try_iter());
+        }
+        for (_, mut pipeline) in self.passes.drain(..) {
+            gpu.destroy_render_pipeline(&mut pipeline);
+        }
+    }
+}
+
+/// The maps shadows are cast into.
+struct ShadowMaps {
+    size: u32,
+    maps: u32,
+    texture: gpu::Texture,
+    view: gpu::TextureView,
+    sampler: gpu::Sampler,
+}
+
+impl ShadowMaps {
+    fn new(gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, size: u32, maps: u32) -> Self {
+        let texture = gpu.create_texture(gpu::TextureDesc {
+            name: "shadows",
+            format: DEPTH,
+            size: gpu::Extent { width: size * maps, height: size, depth: 1 },
+            array_layer_count: 1,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::RESOURCE,
+            external: None,
+        });
+        encoder.init_texture(texture);
+        let view = gpu.create_texture_view(texture, gpu::TextureViewDesc { name: "shadows", format: DEPTH, dimension: gpu::ViewDimension::D2, subresources: &Default::default() });
+        let sampler = gpu.create_sampler(gpu::SamplerDesc {
+            name: "shadows",
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            compare: Some(gpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        ShadowMaps { size, maps, texture, view, sampler }
+    }
+
+    fn destroy(self, gpu: &gpu::Context) {
+        gpu.destroy_sampler(self.sampler);
+        gpu.destroy_texture_view(self.view);
+        gpu.destroy_texture(self.texture);
     }
 }
 
@@ -284,11 +433,13 @@ pub(super) struct Pictures {
     /// Shared triangle-list index buffer for four-corner quads: [0,1,2, 0,2,3, ...].
     quad_indices: Option<(gpu::Buffer, u32)>,
     fxaa: Option<Fxaa>,
+    shadows: Option<ShadowMaps>,
+    shadows_let_go: Vec<ShadowMaps>,
     let_go: Vec<gpu::Buffer>,
 }
 
 impl Pictures {
-    pub(super) fn prepare(&mut self, scene: &Scene, gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt, mut direct: Option<Direct>) {
+    pub(super) fn prepare(&mut self, scene: &Scene, gpu: &Arc<gpu::Context>, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt, mut direct: Option<Direct>) {
         let mut slot = 0;
         for surface in &scene.surfaces {
             if let SurfaceFrame::Paint(picture, _) = &surface.frame {
@@ -375,17 +526,26 @@ impl Pictures {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt, picture: &ShadePicture, slot: usize, direct: Option<Direct>, use_fxaa: bool) {
+    fn draw(&mut self, gpu: &Arc<gpu::Context>, encoder: &mut gpu::CommandEncoder, belt: &mut BufferBelt, picture: &ShadePicture, slot: usize, direct: Option<Direct>, use_fxaa: bool) {
         let index = self.programs.iter().position(|p| std::ptr::eq(p.source, picture.shader)).unwrap_or_else(|| {
             let shader = gpu.create_shader(gpu::ShaderDesc { source: picture.shader });
-            self.programs.push(Program { source: picture.shader, shader, passes: Vec::new() });
+            self.programs.push(Program { source: picture.shader, shader, passes: Vec::new(), coming: None });
             self.programs.len() - 1
         });
         // SAFETY: a nonempty slice of four-float rows with no padding.
         let data = unsafe { belt.alloc_typed(&picture.data, gpu) };
         let kept = picture.kept.as_ref().filter(|k| !k.is_empty()).map_or(data, |k| self.keep(gpu, k));
-        let max_quads = picture.draws.iter().filter(|d| d.quads).map(|d| d.count / 4).max().unwrap_or(0);
+        let cast = picture.shadows.iter().flat_map(|s| s.maps.iter().flat_map(|m| m.iter()));
+        let max_quads = picture.draws.iter().chain(cast).filter(|d| d.quads).map(|d| d.count / 4).max().unwrap_or(0);
         let quad_buf = (max_quads > 0).then(|| self.quad_index_buffer(gpu, max_quads));
+        if !picture.soon.is_empty() {
+            self.programs[index].ahead(gpu, &picture.soon, direct.map(|d| d.format));
+        }
+        let shadows = picture.shadows.as_ref().filter(|s| s.size > 0 && !s.maps.is_empty());
+        if let Some(shadows) = shadows {
+            self.cast(gpu, encoder, index, shadows, Inputs { b_scene: data, b_kept: kept }, quad_buf);
+        }
+        let shadowed = self.shadows.as_ref().filter(|_| shadows.is_some()).map(|s| ShadowInputs { t_shadow: s.view, s_shadow: s.sampler });
         let target = &self.targets[slot];
         let (view, format) = if use_fxaa {
             match &target.colour {
@@ -407,7 +567,7 @@ impl Pictures {
         for &d in &picture.draws {
             let idx = match last {
                 Some((p, idx)) if std::ptr::eq(p.vertex, d.vertex) && std::ptr::eq(p.fragment, d.fragment) && p.blend == d.blend => idx,
-                _ => program.prepare(gpu, d, format, depth, samples),
+                _ => program.prepare(gpu, Kind { draw: d, format: Some(format), depth, samples, shadowed: shadowed.is_some() }),
             };
             last = Some((d, idx));
             self.order.push(idx);
@@ -418,16 +578,15 @@ impl Pictures {
             None => gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::Custom([r, g, b, 1.0])), finish_op: gpu::FinishOp::Store },
         };
         let depth_stencil = target.depth.map(|(_, view)| gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::White), finish_op: gpu::FinishOp::Discard });
-        let mut pass = encoder.render_area(
-            "shaded picture",
-            gpu::RenderTargetSet { colors: &[color_target], depth_stencil },
-            if use_fxaa { None } else { direct.and_then(|d| d.area) },
-        );
+        let mut pass = encoder.render_area("shaded picture", gpu::RenderTargetSet { colors: &[color_target], depth_stencil }, if use_fxaa { None } else { direct.and_then(|d| d.area) });
         let mut at = 0;
         while at < self.order.len() {
             let index = self.order[at];
-            let mut draw_pass = pass.with(&program.passes[index].4);
+            let mut draw_pass = pass.with(&program.passes[index].1);
             draw_pass.bind(0, &Inputs { b_scene: data, b_kept: kept });
+            if let Some(shadowed) = &shadowed {
+                draw_pass.bind(1, shadowed);
+            }
             while self.order.get(at) == Some(&index) {
                 let draw = &picture.draws[at];
                 if draw.quads {
@@ -439,18 +598,13 @@ impl Pictures {
             }
         }
         drop(pass);
-        if use_fxaa
-            && let Some(d) = direct
-        {
+        if use_fxaa && let Some(d) = direct {
             let fxaa = self.fxaa.get_or_insert_with(|| Fxaa::new(gpu));
             let sampler = fxaa.sampler;
             let pipeline = fxaa.pipeline(gpu, d.format);
             let mut fxaa_pass = encoder.render_area(
                 "fxaa",
-                gpu::RenderTargetSet {
-                    colors: &[gpu::RenderTarget { view: d.view, init_op: gpu::InitOp::DontCare, finish_op: gpu::FinishOp::Store }],
-                    depth_stencil: None,
-                },
+                gpu::RenderTargetSet { colors: &[gpu::RenderTarget { view: d.view, init_op: gpu::InitOp::DontCare, finish_op: gpu::FinishOp::Store }], depth_stencil: None },
                 d.area,
             );
             let mut draw_pass = fxaa_pass.with(pipeline);
@@ -459,7 +613,42 @@ impl Pictures {
         }
     }
 
+    /// Draws the maps of depth the picture's shadows are read from.
+    fn cast(&mut self, gpu: &gpu::Context, encoder: &mut gpu::CommandEncoder, program: usize, shadows: &ShadeShadows, inputs: Inputs, quads: Option<gpu::BufferPiece>) {
+        let (size, maps) = (shadows.size, shadows.maps.len() as u32);
+        if self.shadows.as_ref().is_none_or(|s| (s.size, s.maps) != (size, maps)) {
+            self.shadows_let_go.extend(self.shadows.replace(ShadowMaps::new(gpu, encoder, size, maps)));
+        }
+        let Some(into) = &self.shadows else { return };
+        let program = &mut self.programs[program];
+        let kind = |draw| Kind { draw, format: None, depth: true, samples: 1, shadowed: false };
+        for d in shadows.maps.iter().flat_map(|m| m.iter()) {
+            program.prepare(gpu, kind(*d));
+        }
+        let mut pass = encoder.render(
+            "shadows",
+            gpu::RenderTargetSet { colors: &[], depth_stencil: Some(gpu::RenderTarget { view: into.view, init_op: gpu::InitOp::Clear(gpu::TextureColor::White), finish_op: gpu::FinishOp::Store }) },
+        );
+        for (n, map) in shadows.maps.iter().enumerate() {
+            let x = n as u32 * size;
+            for d in map.iter() {
+                let index = program.prepare(gpu, kind(*d));
+                let mut draw_pass = pass.with(&program.passes[index].1);
+                draw_pass.set_viewport(&gpu::Viewport { x: x as f32, y: 0.0, w: size as f32, h: size as f32, depth: 0.0..1.0 });
+                draw_pass.set_scissor_rect(&gpu::ScissorRect { x: x as i32, y: 0, w: size, h: size });
+                draw_pass.bind(0, &inputs);
+                match quads {
+                    Some(quads) if d.quads => draw_pass.draw_indexed(quads, gpu::IndexType::U32, d.count / 4 * 6, d.first as i32, 0, 1),
+                    _ => draw_pass.draw(d.first, d.count, 0, 1),
+                }
+            }
+        }
+    }
+
     pub(super) fn release(&mut self, gpu: &gpu::Context) {
+        for maps in self.shadows_let_go.drain(..) {
+            maps.destroy(gpu);
+        }
         for target in self.retired.drain(..) {
             target.destroy(gpu);
         }
@@ -474,14 +663,13 @@ impl Pictures {
         if let Some((buf, _)) = self.quad_indices.take() {
             self.let_go.push(buf);
         }
+        self.shadows_let_go.extend(self.shadows.take());
         self.release(gpu);
         if let Some(fxaa) = self.fxaa.take() {
             fxaa.destroy(gpu);
         }
-        for mut program in self.programs.drain(..) {
-            for (_, _, _, _, pipeline) in &mut program.passes {
-                gpu.destroy_render_pipeline(pipeline);
-            }
+        for program in self.programs.drain(..) {
+            program.destroy(gpu);
         }
     }
 }

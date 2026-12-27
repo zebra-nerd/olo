@@ -2020,7 +2020,7 @@ pub enum ShadeBlend {
 /// One triangle list in a picture. Both entry points belong to its shader.
 /// `vertex_index` runs from `first`, so a draw can take a stretch of what
 /// the picture keeps. Neighbours with the same entry points share a pipeline.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShadeDraw {
     pub vertex: &'static str,
     pub fragment: &'static str,
@@ -2030,6 +2030,30 @@ pub struct ShadeDraw {
     /// When true, vertices come in four-corner quads drawn with a shared
     /// index buffer (`count` and `first` are multiples of four).
     pub quads: bool,
+}
+
+/// A draw a picture will come to, and the kind of picture it will be in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadeSoon {
+    pub draw: ShadeDraw,
+    pub depth: bool,
+    pub samples: u32,
+    pub fxaa: bool,
+    /// Whether that picture has shadows ([`ShadePicture::shadows`]).
+    pub shadowed: bool,
+    /// Whether it is one of the draws that cast them.
+    pub casts: bool,
+}
+
+/// What a picture's things cast their shadows into: square maps of depth,
+/// side by side in one texture, drawn before the picture. Its shader reads
+/// them as `t_shadow` through `s_shadow`, a comparison.
+#[derive(Clone, Debug, Default)]
+pub struct ShadeShadows {
+    /// Pixels to a map's side.
+    pub size: u32,
+    /// What each map draws. An empty fragment name draws depth alone.
+    pub maps: Vec<Box<[ShadeDraw]>>,
 }
 
 /// A frame made on the GPU from a program built into the application.
@@ -2062,6 +2086,10 @@ pub struct ShadePicture {
     pub kept: Option<Arc<[[f32; 4]]>>,
     pub data: Box<[[f32; 4]]>,
     pub draws: Box<[ShadeDraw]>,
+    pub shadows: Option<ShadeShadows>,
+    /// Made ready on a thread of its own, so the first frame with one of
+    /// them doesn't wait for the driver to compile it.
+    pub soon: Box<[ShadeSoon]>,
 }
 
 #[derive(Clone, Debug)]

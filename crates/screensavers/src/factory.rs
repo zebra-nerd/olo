@@ -712,7 +712,7 @@ impl Module for Factory {
         if self.sparse
             || !f.canvas.shade_scene(
                 f.rect,
-                &Shading { shader: include_str!("factory.wgsl"), pixel, depth, samples, fxaa, render_size, viewport_scale, ground: hex(colours::GROUND), kept, data: &self.data, draws: &self.draws },
+                &Shading { shader: include_str!("factory.wgsl"), pixel, depth, samples, fxaa, render_size, viewport_scale, ground: hex(colours::GROUND), kept, data: &self.data, draws: &self.draws, shadows: None, soon: &[] },
             )
         {
             self.plain(f);

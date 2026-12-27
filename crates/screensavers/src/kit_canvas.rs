@@ -251,23 +251,19 @@ impl Canvas for KitCanvas<'_, '_> {
     }
 
     fn shade_scene(&self, rect: Rect, scene: &crate::Shading) -> bool {
-        let draws = scene
-            .draws
-            .iter()
-            .map(|d| kit::ShadeDraw {
-                vertex: d.vertex,
-                fragment: d.fragment,
-                first: d.first,
-                count: d.count,
-                blend: match d.blend {
-                    crate::ShadeBlend::Opaque => kit::ShadeBlend::Opaque,
-                    crate::ShadeBlend::AlphaToCoverage => kit::ShadeBlend::AlphaToCoverage,
-                    crate::ShadeBlend::Alpha => kit::ShadeBlend::Alpha,
-                    crate::ShadeBlend::Additive => kit::ShadeBlend::Additive,
-                },
-                quads: d.quads,
-            })
-            .collect();
+        let draw = |d: &crate::ShadeDraw| kit::ShadeDraw {
+            vertex: d.vertex,
+            fragment: d.fragment,
+            first: d.first,
+            count: d.count,
+            blend: match d.blend {
+                crate::ShadeBlend::Opaque => kit::ShadeBlend::Opaque,
+                crate::ShadeBlend::AlphaToCoverage => kit::ShadeBlend::AlphaToCoverage,
+                crate::ShadeBlend::Alpha => kit::ShadeBlend::Alpha,
+                crate::ShadeBlend::Additive => kit::ShadeBlend::Additive,
+            },
+            quads: d.quads,
+        };
         self.push(Cmd::Shade(
             b(rect),
             Arc::new(kit::ShadePicture {
@@ -281,7 +277,9 @@ impl Canvas for KitCanvas<'_, '_> {
                 ground: scene.ground,
                 kept: scene.kept.cloned(),
                 data: scene.data.into(),
-                draws,
+                draws: scene.draws.iter().map(draw).collect(),
+                shadows: scene.shadows.map(|s| kit::ShadeShadows { size: s.size, maps: s.maps.iter().map(|m| m.iter().map(draw).collect()).collect() }),
+                soon: scene.soon.iter().map(|s| kit::ShadeSoon { draw: draw(&s.draw), depth: s.depth, samples: s.samples, fxaa: s.fxaa, shadowed: s.shadowed, casts: s.casts }).collect(),
             }),
         ));
         true

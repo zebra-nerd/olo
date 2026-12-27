@@ -1757,6 +1757,8 @@ mod tests {
                     ShadeDraw { vertex: "surface", fragment: "paint", first: 0, count: 3, blend: ShadeBlend::Opaque, quads: false },
                     ShadeDraw { vertex: "surface", fragment: "lamp", first: 0, count: 3, blend: ShadeBlend::Additive, quads: false },
                 ]),
+                shadows: None,
+                soon: Box::new([]),
             };
             scene.insert_primitive(PaintSurface { order: 0, bounds: rect(2.0, width), content_mask: ContentMask { bounds: rect(3.0, 7.0) }, frame: SurfaceFrame::Paint(Arc::new(picture), 1.0) });
             scene.insert_primitive(paper(rect(5.0, 1.0), 0x0000ff));
