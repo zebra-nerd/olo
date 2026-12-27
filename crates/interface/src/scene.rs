@@ -2010,6 +2010,9 @@ impl From<ImageTriangle> for Primitive {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadeBlend {
     Opaque,
+    /// Opaque depth-writing draw that converts fragment alpha into MSAA sample
+    /// coverage when `samples > 1` (falls back to opaque alpha-discard at 1x).
+    AlphaToCoverage,
     Alpha,
     Additive,
 }
@@ -2040,6 +2043,14 @@ pub struct ShadePicture {
     pub pixel: u32,
     /// Whether the picture needs a depth buffer. Flat 2D scenes skip it.
     pub depth: bool,
+    /// Multisample count (1 = no MSAA; 2 or 4 resolves directly into the target).
+    pub samples: u32,
+    /// Apply a fullscreen FXAA pass when `samples == 1` and the picture renders
+    /// directly to the window.
+    pub fxaa: bool,
+    /// Optional explicit render resolution `[width, height]` instead of
+    /// dividing bounds by `pixel`. Scaled smoothly when `viewport_scale` is set.
+    pub render_size: Option<[u32; 2]>,
     /// When true and `pixel > 1`, a full-screen sole picture renders straight
     /// into a top-left sub-rectangle of the swapchain and lets the compositor
     /// scale it up via `wp_viewport`.
