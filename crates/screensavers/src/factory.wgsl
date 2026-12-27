@@ -1393,7 +1393,6 @@ fn crowd_vertex(agent_i: u32, ci: u32, quad_scale: vec2f) -> Gold {
     return v;
 }
 @vertex fn vs_crowd(@builtin(vertex_index) id: u32) -> Gold { return crowd_vertex(id >> 2u, id & 3u, vec2f(1.0)); }
-@vertex fn vs_crowd_eco(@builtin(vertex_index) id: u32) -> Gold { return crowd_vertex((id >> 2u) * 2u, id & 3u, vec2f(1.08, 2.08)); }
 @fragment fn fs_crowd(v: Gold) -> @location(0) vec4f {
     let q = svg(v.world);
     let aa = max(length(fwidth(q)) * 0.53, 0.002);

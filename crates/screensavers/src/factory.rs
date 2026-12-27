@@ -415,7 +415,8 @@ impl Factory {
             }
         }
         self.header(t, &c, [w as f64, height], art, body);
-        let plan = c.deep == 0.0;
+        // (Flat again as the mark forms, from above: that isn't the plan.)
+        let plan = t < 30.0 && c.deep == 0.0;
         let far_margin = if eco { 95.0 } else { 165.0 };
         let seen = match &self.show.world {
             Some(world) if (16.25..=53.7).contains(&t) => tiles_seen(&c, height, &world.tiles, far_margin),
@@ -541,11 +542,7 @@ impl Factory {
         }
         if t > 50.7 && t < 59.2 {
             let n = of(self.show.world.as_ref(), |w| w.crowd);
-            if eco {
-                self.put("vs_crowd_eco", "fs_crowd", 0, (n / 2) * 4, Alpha);
-            } else {
-                self.put("vs_crowd", "fs_crowd", 0, n * 4, Alpha);
-            }
+            self.put("vs_crowd", "fs_crowd", 0, n * 4, Alpha);
         }
         if opening::shows(t) {
             self.here(Of::Ink);

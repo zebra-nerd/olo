@@ -64,6 +64,10 @@ fn a_minute_of_frames_stays_in_its_data() {
                     // A list ends before the next one starts, or the data does.
                     let listed = |f: &Factory, of: Of| (f.data.len() as f32 - f.data[BASES + of as usize / 4][of as usize % 4]) as u32 * 4;
                     let len = |l: &super::Layer| l.sizes.len() as u32;
+                    // The roofs become the mark, though the camera is as
+                    // straight above them as it is over the plan.
+                    let bays = f.draws.iter().filter(|d| d.vertex == "vs_bay" && (51.25..54.95).contains(&f.time));
+                    assert!(bays.clone().all(|d| d.fragment == "fs_seal"), "{mode:?} {number} at {}", f.time);
                     for d in &f.draws {
                         let (each, there) = match d.vertex {
                             "vs_ring" => (1008, world.wheels.1),
@@ -83,7 +87,6 @@ fn a_minute_of_frames_stays_in_its_data() {
                             "vs_light" => (4, world.lights.1),
                             "vs_smoke" => (4, world.puffs.1),
                             "vs_crowd" => (4, world.crowd.1),
-                            "vs_crowd_eco" => (4, world.crowd.1 / 2),
                             "vs_ink" => (4, f.ink.len() as u32),
                             _ if d.quads => (4, u32::MAX / 4),
                             _ => (3, u32::MAX / 3),
