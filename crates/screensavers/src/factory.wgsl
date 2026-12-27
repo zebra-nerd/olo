@@ -193,6 +193,20 @@ struct Sky { @builtin(position) at: vec4f, @location(0) q: vec2f }
     c += beam * 0.2 * exp(-x * x * 12.0 - d.y * d.y * 60.0);
     return solid(mix(ground(), c, deep() * (1.0 - mono())), v.at);
 }
+// Smooth full-resolution sky for Ultra mode with the 0.0.1 horizon light shaft.
+@fragment fn fs_sky_ultra(v: Sky) -> @location(0) vec4f {
+    let right = b_scene[59].xyz;
+    let up = b_scene[60].xyz;
+    let d = normalize(right * v.q.x * aspect() / focal() + up * v.q.y / focal() - b_scene[61].xyz);
+    let far = mix(ground(), sky(), 0.46);
+    var c: vec3f;
+    if d.y > -0.0001 { c = mix(ground() * 0.30, far, exp(-max(d.y, 0.0) * 4.6)); }
+    else { c = mix(ground(), far, haziness(eye() + d * (eye().y / -d.y))); }
+    let beam = mix(sky() * 1.25, blue(), smoothstep(0.35, 0.6, sky().b - sky().r));
+    let shaft = pow(saturate(1.0 - abs(d.x + 0.11)), 6.0);
+    c += beam * 0.28 * shaft * exp(-abs(d.y) * 9.5);
+    return vec4f(mix(ground(), c, deep() * (1.0 - mono())), 1.0);
+}
 
 // ------------------------------------------------------------ machines
 struct Panel {
@@ -309,6 +323,90 @@ fn panel(id: u32) -> Panel {
     var glow = 0.8 * exp(-max(v.a.y - v.p.y, 0.0) * 4.5);
     if roof { glow = 0.7 * step(v.a.y - v.p.y, 0.04) * (1.0 - smoothstep(0.6, 2.2, ed)) * room; }
     return solid(v.bias + v.gain * mix(col, blue() * 1.36, v.a.z * glow), v.at);
+}
+// Full-resolution anti-aliased building shader for Ultra mode with subtle
+// directional skylight sheen and ground contact AO.
+@fragment fn fs_box_ultra(v: Panel) -> @location(0) vec4f {
+    let t = now();
+    let fw = max(fwidth(v.uv), vec2f(1e-5));
+    let inv_fw = 1.0 / fw;
+    let roof = v.n.y > 0.5;
+    let s = v.a.x;
+    let e = min(v.uv, v.size - v.uv) * inv_fw;
+    let ed = min(e.x, e.y);
+    let room = smoothstep(3.0, 14.0, min(v.size.x * inv_fw.x, v.size.y * inv_fw.y));
+    var c: vec3f;
+    if v.paint > 2.5 { c = mix(plate(), steel(), 0.25 + 0.3 * s); }
+    else if v.paint > 1.5 {
+        let phase = fract((v.uv.x + v.uv.y) * 2.6);
+        let aa = clamp((fw.x + fw.y) * 2.6, 0.01, 0.25);
+        let st = smoothstep(0.5 - aa, 0.5 + aa, phase) * (1.0 - smoothstep(1.0 - aa, 1.0, phase));
+        c = mix(steel() * 0.54, mix(INK, white() * 0.58, st), 1.0 - smoothstep(0.25, 0.6, (fw.x + fw.y) * 2.0));
+    }
+    else if s < 0.5 { c = mix(plate(), steel(), s * 2.0); }
+    else if s < 0.72 { c = steel(); }
+    else if s < 0.94 { c = blue(); }
+    else { c = white(); }
+    let to_eye = eye() - v.p;
+    let inv_d = inverseSqrt(max(dot(to_eye, to_eye), 1e-6));
+    let fw_max = max(fw.x, fw.y);
+    let detail = (1.0 - smoothstep(0.02, 0.065, fw_max)) * smoothstep(0.026, 0.050, inv_d);
+    var col = c * lamp(v.n);
+    if v.paint < 0.5 && detail > 0.01 {
+        let divs = max(floor(v.size * select(2.0, 1.6129032, roof)), vec2f(1.0));
+        let inv_cell = divs / max(v.size, vec2f(0.01));
+        let cell = 1.0 / inv_cell;
+        let uv_c = v.uv * inv_cell;
+        let fl = floor(uv_c);
+        let fr = uv_c - fl;
+        let g = min(fr, 1.0 - fr) * cell;
+        let seam = 1.0 - smoothstep(0.012, 0.028 + fw_max * 0.5, min(g.x, g.y));
+        let r = hash(fl + floor(s * 977.0) + v.n.xz * 31.0);
+        col *= 1.0 - 0.36 * seam * detail;
+        let q = fr - 0.5;
+        if r > 0.72 && max(abs(q.x), abs(q.y)) < 0.32 { col *= mix(1.0, 0.55 + 0.3 * smoothstep(0.35, 0.65, fract(q.y * 7.0)), detail); }
+        if !roof && r < 0.13 {
+            let qc = q * cell;
+            if dot(qc, qc) < 0.003025 { col = mix(col, mix(hot(), vec3f(0.6, 0.85, 1.0), step(0.05, r)) * 1.25, detail); }
+        }
+    }
+    if !roof {
+        col *= mix(0.36, 1.0, smoothstep(0.0, 3.8, v.p.y));
+        let down = v.size.y - v.uv.y;
+        if v.size.y >= 0.72 && down > 0.1 && down < 0.24 {
+            let pane = smoothstep(0.14, 0.20, fract(v.uv.x * 3.1)) * (1.0 - smoothstep(0.81, 0.87, fract(v.uv.x * 1.55)));
+            let ribbon = smoothstep(0.1, 0.14, down) * (1.0 - smoothstep(0.19, 0.24, down));
+            col += mix(blue(), edge(), s) * ribbon * pane;
+        }
+        let edge_x = min(v.uv.x, v.size.x - v.uv.x);
+        if v.p.y > 4.0 && v.size.y > 1.0 && edge_x < 0.065 + fw.x {
+            let strip = 1.0 - smoothstep(0.025, 0.065 + fw.x, edge_x);
+            col += mix(blue(), edge(), s) * strip * (0.22 + 0.5 * step(0.74, s));
+        }
+    }
+    if v.paint > 0.5 && v.paint < 1.5 {
+        let flicker = 0.8 + 0.2 * sin(t * 7.0 + v.a.w * 40.0) * sin(t * 3.1 + v.a.w * 17.0);
+        let m = min(v.uv, v.size - v.uv) / v.size;
+        col = mix(hot(), core(), smoothstep(0.0, 0.5, min(m.x, m.y)) * flicker) * (1.18 + 0.45 * flicker);
+    } else {
+        if dot(v.n, vec3f(0.4216, 0.8232, 0.3815)) > 0.0 {
+            let view = to_eye * inv_d;
+            let half_v = normalize(view + vec3f(0.4216, 0.8232, 0.3815));
+            let ndh = saturate(dot(v.n, half_v));
+            let s2 = ndh * ndh;
+            let s4 = s2 * s2;
+            let s8 = s4 * s4;
+            col += mix(steel(), edge(), 0.5) * (s8 * s8) * select(0.08, 0.11, roof);
+        }
+        col = mix(col, edge(), (1.0 - smoothstep(0.5, 1.5, ed)) * select(0.22, 0.46, roof) * room);
+    }
+    var out = col;
+    if v.a.z > 0.001 {
+        var glow = 0.8 * exp(-max(v.a.y - v.p.y, 0.0) * 4.5);
+        if roof { glow = 0.7 * step(v.a.y - v.p.y, 0.04) * (1.0 - smoothstep(0.6, 2.2, ed)) * room; }
+        out = mix(col, blue() * 1.36, v.a.z * glow);
+    }
+    return vec4f(v.bias + v.gain * out, 1.0);
 }
 
 // ------------------------------------------------------------ gears
@@ -458,6 +556,139 @@ fn gear(r0: u32, k: f32, v: vec3f, part: f32) -> Gear {
     col = mix(col, col * 0.55, dim * 0.8);
     return solid(haze(col, v.p), v.at);
 }
+@vertex fn vs_drum_ultra(@builtin(vertex_index) id: u32) -> Gear {
+    let r0 = base(2u) + id / 144u * 4u;
+    let q = (id % 144u) >> 2u;
+    let ci = id & 3u;
+    if q < 12u {
+        let vx = select((3.0 - f32(ci)) * 0.5, 0.0, ci == 0u);
+        let vy = select(1.0, 0.0, ci == 0u);
+        return gear(r0, f32(q), vec3f(vx, vy, 1.0), 0.0);
+    }
+    let c = corner(ci) * 0.5 + 0.5;
+    return gear(r0, f32(q - 12u) * 0.5, vec3f(c.x * 0.5, 1.0, c.y), 1.0);
+}
+@fragment fn fs_drum_ultra(v: Gear) -> @location(0) vec4f {
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    let top = v.part < 0.5;
+    let s = v.g.x;
+    var c: vec3f;
+    if s < 0.35 { c = steel(); } else if s < 0.6 { c = mix(steel(), white(), 0.5); } else if s < 0.85 { c = white() * 0.85; } else { c = blue(); }
+    var col = c * 0.96;
+    if !top {
+        var n = normalize(vec3f(v.l.x, 0.0, v.l.y));
+        if dot(n, eye() - v.p) < 0.0 { n = -n; }
+        let light_dir = normalize(vec3f(0.75, 0.35, 0.5));
+        let view = normalize(eye() - v.p);
+        let half_v = normalize(view + light_dir);
+        let diff = 0.28 + 0.54 * saturate(dot(n, light_dir));
+        let spec = pow(saturate(dot(n, half_v)), 20.0) * 0.22;
+        let band = 1.0 - 0.22 * smoothstep(0.91, 0.95, fract(v.p.y * 1.1));
+        col = (c * diff + mix(white(), edge(), 0.5) * spec) * mix(0.56, 1.0, saturate(v.p.y / 3.2)) * band;
+    } else {
+        col = mix(col, col * 0.55, smoothstep(0.86, 0.86 + f * 2.0, r) * 0.8);
+        col += edge() * 0.14 * line(abs(r - 0.84) - 0.025, f * 1.5);
+    }
+    return vec4f(haze(col, v.p), 1.0);
+}
+struct Card {
+    @builtin(position) at: vec4f,
+    @location(0) l: vec2f,
+    @location(1) py: f32,
+    @location(2) @interpolate(flat) g: vec4f,
+    @location(3) @interpolate(flat) lit: f32,
+    @location(4) gain: vec3f,
+    @location(5) bias: vec3f,
+}
+@vertex fn vs_card_ultra(@builtin(vertex_index) id: u32) -> Card {
+    let g = gear(base(3u) + (id >> 2u) * 4u, 0.0, vec3f(corner(id & 3u), 1.0), 2.0);
+    var out: Card;
+    out.at = g.at;
+    out.l = g.l;
+    out.py = g.p.y;
+    // Precompute tooth depth 2.0 / teeth into g.z so fs_card_ultra avoids fdiv.
+    out.g = vec4f(g.g.x, g.g.y, 2.0 / max(g.g.w, 1.0), g.g.w);
+    out.lit = lamp(g.axle) * 0.25 + 0.72;
+    out.bias = haze(vec3f(0.0), g.p);
+    out.gain = haze(vec3f(1.0), g.p) - out.bias;
+    return out;
+}
+@fragment fn fs_card_ultra(v: Card) -> @location(0) vec4f {
+    let r2 = dot(v.l, v.l);
+    let r = sqrt(r2);
+    let f = max(fwidth(r), 1e-5);
+    if v.py < -0.01 { discard; }
+    let m = v.g.z;
+    if r > 1.0 + 0.5 * m + f || r < v.g.y - f { discard; }
+    let inv_f = 1.0 / f;
+    var cover = saturate((r - v.g.y) * inv_f + 0.5);
+    let need_teeth = r > 1.0 - 0.62 * m - f;
+    let need_spokes = v.g.y < 0.5 && r > 0.26 && r < 0.76;
+    if need_teeth || need_spokes {
+        let a = atan2(v.l.y, v.l.x) * (1.0 / TAU);
+        if need_teeth {
+            let q = fract(a * v.g.w);
+            let rim = 1.0 - 0.62 * m + 1.12 * m * saturate(min(q, 0.5 - q) * (1.0 / 0.13));
+            cover *= saturate((rim - r) * inv_f + 0.5);
+        }
+        if need_spokes {
+            let big = v.g.w > 13.0;
+            let spokes = select(5.0, 6.0, big);
+            let inv_spokes = select(0.2, 1.0 / 6.0, big);
+            let b = abs(fract(a * spokes) - 0.5) * (inv_spokes * TAU) * r;
+            let cut = select(length(vec2f(b, r - 0.52)) - 0.15, b - (0.5 * TAU * inv_spokes * r - 0.075), big);
+            let ring_cut = max(0.3 - r, r - 0.72);
+            cover *= saturate(max(cut, ring_cut) * inv_f + 0.5);
+        }
+    }
+    let cutoff = select(0.5, 0.02, b_scene[10].w > 0.5);
+    if cover < cutoff { discard; }
+    let s = v.g.x;
+    var c: vec3f;
+    if s < 0.43 { c = mix(steel(), white(), 0.48); } else if s < 0.53 { c = freight() * 0.88; } else if s < 0.81 { c = blue(); } else { c = steel() * 1.2; }
+    // cos(2*theta - 0.7) directly from v.l without atan2/cos.
+    let inv_r2 = 1.0 / max(r2, 1e-6);
+    let sheen = 1.0 + 0.09 * (0.76484 * (v.l.x * v.l.x - v.l.y * v.l.y) + 1.28844 * v.l.x * v.l.y) * inv_r2;
+    var col = c * v.lit * sheen;
+    let dim = max(1.0 - smoothstep(f, f * 2.5, abs(r - 0.8)), step(r, 0.24) * step(0.2, 1.0 - v.g.y));
+    col = mix(col, col * 0.55, dim * 0.8);
+    col += edge() * 0.12 * saturate(0.5 - (abs(r - 0.82) - 0.015) * (inv_f * (2.0 / 3.0)));
+    return vec4f(v.bias + v.gain * col, cover);
+}
+@fragment fn fs_ring_ultra(v: Gear) -> @location(0) vec4f {
+    let r = length(v.l);
+    let f = max(fwidth(r), 1e-5);
+    let slope = cross(dpdx(v.p), dpdy(v.p));
+    if v.p.y < -0.01 { discard; }
+    let top = v.part < 0.5;
+    var n = v.axle;
+    if !top {
+        n = normalize(slope);
+        if dot(n, eye() - v.p) < 0.0 { n = -n; }
+    }
+    let view = normalize(eye() - v.p);
+    let half_v = normalize(view + normalize(vec3f(0.42, 0.78, 0.45)));
+    let metal = mix(plate(), edge(), saturate(n.y * 0.6 + 0.32 + n.x * 0.3));
+    var col = metal * 0.70 + edge() * pow(saturate(dot(n, half_v)), 18.0) * 0.20;
+    if top {
+        let a = atan2(v.l.y, v.l.x) / TAU;
+        let z = abs(fract(a * 112.0) - 0.5);
+        col = mix(blue() * 0.48, blue() * 1.42, saturate((v.p.y - 1.0) / 12.0));
+        col += vec3f(0.54, 0.70, 1.0) * pow(saturate(0.5 + 0.5 * cos(a * 12.566 + now() * 0.43)), 6.0) * 0.46;
+        col += edge() * pow(saturate(dot(n, half_v)), 14.0) * 0.14;
+        col = mix(col, plate(), line(abs(r - 0.906) - 0.016, f));
+        col = mix(col, metal * 0.76, line(abs(r - 0.77) - 0.011, f));
+        col += edge() * line(abs(r - 0.79) - 0.004, f);
+        col += white() * line(abs(r - 0.738) - 0.007, f) * 1.45;
+        col += white() * line(abs(r - 0.906) - 0.005, f) * line(z - 0.24, max(f * 12.0, 0.02));
+        let bolt = length(vec2f(abs(fract(a * 28.0 + 0.25) - 0.5) * 0.188, r - 0.841));
+        col = mix(col, edge(), line(bolt - 0.014, f));
+        col = mix(col, plate(), line(bolt - 0.011, f));
+        col += white() * 0.65 * line(bolt - 0.006, f);
+    }
+    return vec4f(haze(col, v.p), 1.0);
+}
 @fragment fn fs_ring(v: Gear) -> @location(0) vec4f {
     let r = length(v.l);
     let f = max(fwidth(r), 1e-5);
@@ -528,6 +759,59 @@ fn belt(r: u32, id: u32, far: f32) -> Belt {
 @vertex fn vs_belt(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 12u * 3u, id % 12u, 0.0); }
 @vertex fn vs_belt_far(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + id / 12u * 3u, id % 12u, 1.0); }
 @vertex fn vs_belt_flat(@builtin(vertex_index) id: u32) -> Belt { return belt(base(4u) + (id >> 2u) * 3u, id & 3u, 1.0); }
+struct BeltFlat {
+    @builtin(position) at: vec4f,
+    @location(0) q: vec2f,
+    @location(1) @interpolate(flat) a: vec4f,
+    @location(2) gain: vec3f,
+    @location(3) bias: vec3f,
+}
+// Distant flat belts for Ultra: interpolates haze per vertex to avoid
+// per-fragment haze over the full-screen overhead pullback.
+@vertex fn vs_belt_flat_ultra(@builtin(vertex_index) id: u32) -> BeltFlat {
+    let b = belt(base(4u) + (id >> 2u) * 3u, id & 3u, 1.0);
+    var v: BeltFlat;
+    v.at = b.at;
+    v.q = b.q;
+    v.a = b.a;
+    v.bias = haze(vec3f(0.0), b.p);
+    v.gain = haze(vec3f(1.0), b.p) - v.bias;
+    return v;
+}
+@fragment fn fs_belt_flat_ultra(v: BeltFlat) -> @location(0) vec4f {
+    let t = now();
+    let f = max(fwidth(v.q.y), 1e-5);
+    let half = v.a.x;
+    let speed = v.a.y;
+    let ax = abs(v.q.x);
+    var c: vec3f;
+    if ax > half - 0.055 {
+        c = mix(steel(), white(), 0.07);
+    } else {
+        c = mix(ground(), plate(), 0.35);
+        if f < 0.35 {
+            let k = fract((v.q.y + ax * 1.1 - t * speed) / 0.8);
+            let a = smoothstep(0.0, f * 1.5, k) * (1.0 - smoothstep(0.2, 0.2 + f * 1.5, k));
+            c = mix(c, white(), mix(0.09, a * 0.26, 1.0 - smoothstep(0.1, 0.35, f)));
+        } else {
+            c = mix(c, white(), 0.09);
+        }
+        if abs(ax - half * 0.44) <= 0.17 {
+            let lane = select(1.0, -1.0, v.q.x < 0.0);
+            var w = 0.0;
+            if v.a.z * lane > 0.0 { w = abs(v.a.z); } else if v.a.w * lane > 0.0 { w = abs(v.a.w); }
+            let it = v.q.y - t * speed;
+            if w > 0.5 && hash(vec2f(floor(it / 0.8), w * 7.0)) < 0.8 {
+                c = mix(c, mix(ware(w - 1.0), c, 0.35), mix(step(fract(it / 0.8), 0.45), 0.45, smoothstep(0.3, 0.8, f)));
+            }
+        }
+    }
+    if t < 26.5 {
+        let k = step(fmod(floor((v.q.y - min(t, 24.4) * speed) / f), max(4.0, round(0.86 / f))), max(1.0, round(0.28 / f)));
+        c = mix(mix(plate(), mix(steel(), white(), k), 0.85), c, smoothstep(26.0, 26.5, t));
+    }
+    return vec4f(v.bias + v.gain * c, 1.0);
+}
 @fragment fn fs_belt(v: Belt) -> @location(0) vec4f {
     let t = now();
     let f = max(fwidth(v.q.y), 1e-5);
@@ -850,6 +1134,18 @@ struct Part { @builtin(position) at: vec4f, @location(0) n: vec3f, @location(1) 
     if v.paint > 2.5 { c = select(edge(), vec3f(1.0), v.paint < 3.5); }
     return solid(c, v.at);
 }
+@fragment fn fs_courier_ultra(v: Part) -> @location(0) vec4f {
+    var c = mix(INK, steel(), 0.28);
+    if v.paint < 0.5 { c = YEL; } else if v.paint < 1.5 { c = INK; }
+    let l = abs(v.l);
+    let n = normalize(v.n);
+    c *= 0.63 + 0.44 * dot(n, vec3f(-0.37, 0.66, 0.56)) + 0.066 * v.l.y;
+    c += vec3f(0.24, 0.39, 0.60) * pow(max(n.y, 0.0), 2.0);
+    c += edge() * 0.48 * smoothstep(0.950, 0.995, max(max(min(l.x, l.y), min(l.y, l.z)), min(l.z, l.x)));
+    if v.paint == 1.0 { c = INK * (1.0 + 0.52 * v.l.y) + vec3f(0.10, 0.16, 0.26) * pow(saturate(v.l.y * 0.5 + 0.5), 3.0); }
+    if v.paint > 2.5 { c = select(edge(), vec3f(1.0), v.paint < 3.5); }
+    return vec4f(c, 1.0);
+}
 
 // ------------------------------------------------------------ light in the air
 struct Halo { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) energy: f32, @location(2) @interpolate(flat) small: f32 }
@@ -885,6 +1181,13 @@ struct Halo { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) 
     var k = 0.42 * exp(-abs(d - 0.635) * 23.0);
     if v.small > 0.5 { k = 1.1 * pow(max(0.0, 1.0 - d), 3.0); }
     return light(mix(blue(), edge(), v.small * 0.37) * v.energy * k, v.at);
+}
+// Smooth Ultra ring aura restores 0.0.1's soft interior portal glow.
+@fragment fn fs_aura_ultra(v: Halo) -> @location(0) vec4f {
+    let d = length(v.q);
+    var k = (1.0 - smoothstep(0.63, 1.0, d)) * 0.055 + 0.42 * exp(-abs(d - 0.635) * 23.0);
+    if v.small > 0.5 { k = 1.15 * pow(max(0.0, 1.0 - d), 3.0); }
+    return vec4f(mix(blue(), edge(), v.small * 0.37) * v.energy * k, 1.0);
 }
 struct Spark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: vec3f, @location(1) q: vec2f }
 // Hot chips thrown off where a small gear engages a great ring.
@@ -956,6 +1259,10 @@ struct Spark { @builtin(position) at: vec4f, @location(0) @interpolate(flat) c: 
 @fragment fn fs_light(v: Shade) -> @location(0) vec4f {
     let a = max(0.0, 1.0 - length(v.q));
     return light(hot() * a * a * v.a * 0.55, v.at);
+}
+@fragment fn fs_light_ultra(v: Shade) -> @location(0) vec4f {
+    let a = max(0.0, 1.0 - length(v.q));
+    return vec4f(hot() * a * a * v.a * 0.85, 1.0);
 }
 struct Smoke { @builtin(position) at: vec4f, @location(0) q: vec2f, @location(1) c: vec3f, @location(2) a: f32 }
 @vertex fn vs_smoke(@builtin(vertex_index) id: u32) -> Smoke {
@@ -1274,7 +1581,7 @@ fn word(p: vec2f) -> f32 {
     var c = ground() + (under - ground()) * mix(1.0, 2.7, smoothstep(51.25, 52.26, t));
     c = mix(c, INK, smoothstep(52.28, 54.64, t - 0.45 * v.a.z + 0.003 * far));
     let z = mix(p - v.l, p, smoothstep(53.36, 54.93, t));
-    if abs(z.y) > 56.0 || abs(z.x) > 135.0 { return solid(c, v.at); }
+    if power <= 0.001 || abs(z.y) > 56.0 || abs(z.x) > 135.0 { return solid(c, v.at); }
     var d = 10.0;
     var paint = PAPER;
     if p.x < -12.0 {

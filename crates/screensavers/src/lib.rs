@@ -44,6 +44,7 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadeBlend {
     Opaque,
+    AlphaToCoverage,
     Alpha,
     Additive,
 }
@@ -69,6 +70,12 @@ pub struct Shading<'a> {
     pub pixel: u32,
     /// Whether the picture needs a depth buffer.
     pub depth: bool,
+    /// Multisample count (1 for none; 2 or 4 when supported by the GPU).
+    pub samples: u32,
+    /// Apply fullscreen FXAA when `samples == 1` and rendered directly.
+    pub fxaa: bool,
+    /// Optional explicit render resolution `[width, height]` scaled smoothly.
+    pub render_size: Option<[u32; 2]>,
     /// Render directly into a smaller swapchain sub-rectangle and let the
     /// compositor scale it up when `pixel > 1` and nothing is drawn over it.
     pub viewport_scale: bool,
@@ -89,7 +96,7 @@ pub trait Canvas {
     /// Draw a scene in the device pixels of `r` with the supplied WGSL
     /// program. The caller draws a simpler version on a canvas without it.
     fn shade(&self, r: Rect, shader: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
-        self.shade_scene(r, &Shading { shader, pixel: 1, depth: true, viewport_scale: false, ground: [0.0; 3], kept: None, data, draws })
+        self.shade_scene(r, &Shading { shader, pixel: 1, depth: true, samples: 1, fxaa: false, render_size: None, viewport_scale: false, ground: [0.0; 3], kept: None, data, draws })
     }
     /// The same with larger pixels or with data that stays on the GPU.
     fn shade_scene(&self, _r: Rect, _scene: &Shading) -> bool {

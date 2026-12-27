@@ -63,6 +63,7 @@ pub struct CullParams {
 }
 
 impl CullParams {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(c: &Camera, width: f64, height: f64, body: f64, t_alive: f64, t_pos: f64, want_near: bool, want_glow: bool, glow_step: usize) -> Self {
         Self {
             m: c.m.map(|col| col.map(|v| v as f32)),
@@ -472,7 +473,7 @@ impl Travellers {
                             }
                             while mask != 0 {
                                 let lane = mask.trailing_zeros();
-                                if step_mask != 0 || (i + lane as usize) % step == 0 {
+                                if step_mask != 0 || (i + lane as usize).is_multiple_of(step) {
                                     glow_out.push(base_idx + i as u32 + lane);
                                 }
                                 mask &= mask - 1;

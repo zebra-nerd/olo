@@ -145,6 +145,7 @@ fn fills(surface: &crate::PaintSurface, width: u32, height: u32) -> bool {
     shown.origin.x.0 <= 0.0 && shown.origin.y.0 <= 0.0 && shown.right().0 >= width as f32 && shown.bottom().0 >= height as f32
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shaded_sprite(
     target: &Target,
     surface: &crate::PaintSurface,
@@ -935,11 +936,16 @@ impl BladeRenderer {
         let next = if has_viewport && self.gamut == crate::Gamut::Srgb && scene.len() == 1 {
             match scene.batches().next() {
                 Some(PrimitiveBatch::Surfaces([first])) if fills(first, self.drawn.width, self.drawn.height) => match &first.frame {
-                    crate::SurfaceFrame::Paint(picture, 1.0) if picture.viewport_scale && picture.pixel > 1 => Some(gpu::Extent {
-                        width: self.drawn.width.div_ceil(picture.pixel).clamp(1, self.drawn.width),
-                        height: self.drawn.height.div_ceil(picture.pixel).clamp(1, self.drawn.height),
-                        depth: 1,
-                    }),
+                    crate::SurfaceFrame::Paint(picture, 1.0) if picture.viewport_scale && (picture.pixel > 1 || picture.render_size.is_some()) => {
+                        let (width, height) = match picture.render_size {
+                            Some([rw, rh]) => (rw.clamp(1, self.drawn.width), rh.clamp(1, self.drawn.height)),
+                            None => (
+                                self.drawn.width.div_ceil(picture.pixel).clamp(1, self.drawn.width),
+                                self.drawn.height.div_ceil(picture.pixel).clamp(1, self.drawn.height),
+                            ),
+                        };
+                        Some(gpu::Extent { width, height, depth: 1 })
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -1323,14 +1329,14 @@ impl BladeRenderer {
         let redrawn = scissor.as_ref().is_none_or(|rects| rects.iter().any(|r| r.x <= 0 && r.y <= 0 && r.w >= width && r.h >= height));
         let under = match scene.batches().next() {
             Some(PrimitiveBatch::Surfaces([first, ..])) if redrawn && self.gamut == crate::Gamut::Srgb && fills(first, width, height) => match &first.frame {
-                crate::SurfaceFrame::Paint(picture, 1.0) => Some(picture.pixel),
+                crate::SurfaceFrame::Paint(picture, 1.0) => Some((picture.pixel, picture.render_size)),
                 _ => None,
             },
             _ => None,
         };
         let direct = match (under, self.viewport_scaled) {
-            (Some(1), None) => Some(Direct { view: frame.texture_view(), format: self.surface.info().format, area: None }),
-            (Some(p), Some(ext)) if p > 1 && scene.len() == 1 => {
+            (Some((1, None)), None) => Some(Direct { view: frame.texture_view(), format: self.surface.info().format, area: None }),
+            (Some((p, rs)), Some(ext)) if (p > 1 || rs.is_some()) && scene.len() == 1 => {
                 Some(Direct { view: frame.texture_view(), format: self.surface.info().format, area: Some([ext.width, ext.height]) })
             }
             _ => None,
@@ -1360,7 +1366,7 @@ impl BladeRenderer {
                     colors: &[gpu::RenderTarget {
                         view: frame.texture_view(),
                         init_op: match under {
-                            Some(1) => gpu::InitOp::Load,
+                            Some((1, None)) => gpu::InitOp::Load,
                             Some(_) => gpu::InitOp::DontCare,
                             None if scissor.is_some() => gpu::InitOp::Load,
                             None => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
@@ -1740,6 +1746,9 @@ mod tests {
                 shader: SHADER,
                 pixel: 1,
                 depth: true,
+                samples: 1,
+                fxaa: false,
+                render_size: None,
                 viewport_scale: false,
                 kept: None,
                 ground: [0.0; 3],

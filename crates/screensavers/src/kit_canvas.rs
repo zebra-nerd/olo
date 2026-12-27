@@ -261,6 +261,7 @@ impl Canvas for KitCanvas<'_, '_> {
                 count: d.count,
                 blend: match d.blend {
                     crate::ShadeBlend::Opaque => kit::ShadeBlend::Opaque,
+                    crate::ShadeBlend::AlphaToCoverage => kit::ShadeBlend::AlphaToCoverage,
                     crate::ShadeBlend::Alpha => kit::ShadeBlend::Alpha,
                     crate::ShadeBlend::Additive => kit::ShadeBlend::Additive,
                 },
@@ -273,6 +274,9 @@ impl Canvas for KitCanvas<'_, '_> {
                 shader: scene.shader,
                 pixel: scene.pixel,
                 depth: scene.depth,
+                samples: scene.samples,
+                fxaa: scene.fxaa,
+                render_size: scene.render_size,
                 viewport_scale: scene.viewport_scale,
                 ground: scene.ground,
                 kept: scene.kept.cloned(),
