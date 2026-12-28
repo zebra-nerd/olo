@@ -18097,7 +18097,7 @@ as the Olo mark. A number decides a factory's layout, colours, event and
 journey (`factory/route.rs`: down an avenue, through a canyon, round a
 spire, over to a wheel), and `factory/plan.rs` builds it on a thread.
 The order of its random draws is part of the format: the same number is
-the same factory. No journey comes back within three. Leave **Factory
+the same factory. No journey comes back within three. Leave **Seed
 number** empty for a new one each minute. The camera's way is known
 before anything is built, and nothing is built in it.
 
