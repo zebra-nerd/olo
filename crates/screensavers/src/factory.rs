@@ -43,7 +43,7 @@ pub const FACTORY: Info = Info {
     about: "Factory",
     options: &[
         Opt::Text { key: "number", label: "Seed number", default: "", hint: "Random", note: "Leave it empty for a new factory every minute. The same number always shows the same factory." },
-        Opt::Choice { key: "mode", label: "Mode", choices: &["Economic", "Normal", "Ultra"], default: 1 },
+        Opt::Choice { key: "mode", label: "Graphics", choices: &["Economic", "Normal", "Ultra"], default: 1 },
     ],
     uses_desktop: false,
     make: |o, seed| Box::new(Factory::new(get_text(o, "number", "").trim().parse().ok(), Mode::from_options(o), seed)),
