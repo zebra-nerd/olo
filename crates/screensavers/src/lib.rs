@@ -267,7 +267,9 @@ pub enum Opt {
     Check { key: &'static str, label: &'static str, default: bool },
     Choice { key: &'static str, label: &'static str, choices: &'static [&'static str], default: usize },
     Slider { key: &'static str, label: &'static str, min: f32, max: f32, default: f32 },
-    Text { key: &'static str, label: &'static str, default: &'static str },
+    /// `hint` shows in the field while it's empty, `note` under it. Either
+    /// can be empty.
+    Text { key: &'static str, label: &'static str, default: &'static str, hint: &'static str, note: &'static str },
 }
 
 /// Module settings as stored in Settings (strings, so any kind fits).

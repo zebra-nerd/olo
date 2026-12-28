@@ -41,7 +41,10 @@ impl Mode {
 pub const FACTORY: Info = Info {
     name: "Factory",
     about: "Factory",
-    options: &[Opt::Text { key: "number", label: "Factory number", default: "" }, Opt::Choice { key: "mode", label: "Mode", choices: &["Economic", "Normal", "Ultra"], default: 1 }],
+    options: &[
+        Opt::Text { key: "number", label: "Factory number", default: "", hint: "Random", note: "Leave it empty for a new factory every minute. A number always shows the same one." },
+        Opt::Choice { key: "mode", label: "Mode", choices: &["Economic", "Normal", "Ultra"], default: 1 },
+    ],
     uses_desktop: false,
     make: |o, seed| Box::new(Factory::new(get_text(o, "number", "").trim().parse().ok(), Mode::from_options(o), seed)),
 };
