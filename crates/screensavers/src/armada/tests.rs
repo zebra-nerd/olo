@@ -1,4 +1,4 @@
-use super::{BASES, Factory, LOOP, Mode, Of, plan::World, route::*};
+use super::{BASES, Armada, LOOP, Mode, Of, plan::World, route::*};
 use crate::Options;
 use crate::ShadeDraw;
 use std::{collections::BTreeSet, time::Duration};
@@ -60,7 +60,7 @@ fn a_minute_of_frames_stays_in_its_data() {
         let (_, shadowed) = read(mode);
         assert_eq!(shadowed.is_empty(), mode != Mode::Ultra);
         for number in [0, 3, 5, 172, 26, fireworks] {
-            let mut f = Factory::new(Some(number), mode, 1);
+            let mut f = Armada::new(Some(number), mode, 1);
             let world = f.show.coming.recv_timeout(Duration::from_secs(60)).expect("a factory");
             assert!(world.kept.iter().flatten().all(|v| v.is_finite()));
             f.show.world = Some(world);
@@ -72,7 +72,7 @@ fn a_minute_of_frames_stays_in_its_data() {
                     assert!(f.data.iter().flatten().all(|v| v.is_finite()), "{number} at {}", f.time);
                     let world = f.show.world.as_ref().unwrap();
                     // A list ends before the next one starts, or the data does.
-                    let listed = |f: &Factory, of: Of| (f.data.len() as f32 - f.data[BASES + of as usize / 4][of as usize % 4]) as u32 * 4;
+                    let listed = |f: &Armada, of: Of| (f.data.len() as f32 - f.data[BASES + of as usize / 4][of as usize % 4]) as u32 * 4;
                     let len = |l: &super::Layer| l.sizes.len() as u32;
                     // The roofs become the mark, though the camera is as
                     // straight above them as it is over the plan.
@@ -171,7 +171,7 @@ fn simd_cull_matches_scalar() {
 #[test]
 fn the_opening_asks_for_its_shaders() {
     for mode in [Mode::Economic, Mode::Normal, Mode::Ultra] {
-        let mut f = Factory::new(Some(0), mode, 1);
+        let mut f = Armada::new(Some(0), mode, 1);
         let mut later = 0;
         for i in 0..60 {
             f.time = i as f64 * 0.05;

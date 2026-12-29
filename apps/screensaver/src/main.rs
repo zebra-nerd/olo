@@ -148,7 +148,7 @@ fn main() {
     // A session or install from before the rename (Tabula) carries on.
     olo_xdg::legacy::adopt();
     let (module, options, desktop) = args();
-    let info: &'static Info = olo_screensavers::find(&module).unwrap_or(&olo_screensavers::MODULES[0]);
+    let info: &'static Info = olo_screensavers::find_or_blackness(&module);
     olo_kit::run(APP_ID, move |app| {
         if !olo_kit::has_compositor() {
             // Nothing to draw on: nothing to do.

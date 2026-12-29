@@ -18090,19 +18090,19 @@ separate from the window. The picture goes through the usual clip and
 opacity when composited. The renderer reuses the pipelines and targets.
 A canvas without shaders draws the same motion using simpler shapes.
 
-**Factory** tells a story a minute long. A line folds into a square, the
+**Armada** tells a story a minute long. A line folds into a square, the
 square wakes up as an agent, and it divides until an army draws the plan
 of a factory, which stands up in pixel art. The roofs and the people end
 as the Olo mark. A number decides a factory's layout, colours, event and
-journey (`factory/route.rs`: down an avenue, through a canyon, round a
-spire, over to a wheel), and `factory/plan.rs` builds it on a thread.
+journey (`armada/route.rs`: down an avenue, through a canyon, round a
+spire, over to a wheel), and `armada/plan.rs` builds it on a thread.
 The order of its random draws is part of the format: the same number is
 the same factory. No journey comes back within three. Leave **Seed
 number** empty for a new one each minute. The camera's way is known
 before anything is built, and nothing is built in it.
 
 `Canvas::shade_scene` is `shade` with the means to be cheap, all of which
-Factory uses. `pixel` draws the scene that many times smaller and
+Armada uses. `pixel` draws the scene that many times smaller and
 enlarges it in hard squares from the middle. `kept` is data that stays
 the same from frame to frame: it goes to the GPU once, and each draw
 takes a stretch of it (`ShadeDraw::first`). `ground` is what the picture
@@ -18116,7 +18116,7 @@ with larger pixels it is copied there without blending. The saver's
 window is opaque (`WindowOptions::covers`), so app_server draws nothing
 under it.
 
-Factory's opening is a few rectangles, so they are the window's own and
+Armada's opening is a few rectangles, so they are the window's own and
 only what moves is drawn again. Measured over the whole minute on an
 Intel laptop GPU in release, against the same pictures without any of
 this, the saver keeps the GPU busy 10 % of the time instead of 23 % at

@@ -1,5 +1,5 @@
 
-// What Ultra's shader has besides factory.wgsl: the maps its shadows are
+// What Ultra's shader has besides armada.wgsl: the maps its shadows are
 // read from. What is near is on the left, the city on the right.
 var t_shadow: texture_depth_2d;
 var s_shadow: sampler_comparison;

@@ -38,15 +38,15 @@ impl Mode {
     }
 }
 
-pub const FACTORY: Info = Info {
-    name: "Factory",
-    about: "Factory",
+pub const ARMADA: Info = Info {
+    name: "Armada",
+    about: "Armada",
     options: &[
-        Opt::Text { key: "number", label: "Seed number", default: "", hint: "Random", note: "Leave it empty for a new factory every minute. The same number always shows the same factory." },
+        Opt::Text { key: "number", label: "Seed number", default: "", hint: "Random", note: "Leave it empty for a new scene every minute. The same number always shows the same scene." },
         Opt::Choice { key: "mode", label: "Graphics", choices: &["Economic", "Normal", "Ultra"], default: 1 },
     ],
     uses_desktop: false,
-    make: |o, seed| Box::new(Factory::new(get_text(o, "number", "").trim().parse().ok(), Mode::from_options(o), seed)),
+    make: |o, seed| Box::new(Armada::new(get_text(o, "number", "").trim().parse().ok(), Mode::from_options(o), seed)),
 };
 
 const LOOP: f64 = 60.0;
@@ -55,7 +55,7 @@ const TICKS: usize = 60 * 60;
 const TILT: f64 = 26.0;
 /// The most rectangles worth drawing one by one.
 const FEW: usize = 64;
-/// How many seconds a new Factory asks for its shaders to be made ready: a
+/// How many seconds a new Armada asks for its shaders to be made ready: a
 /// few frames' worth, as the window's own format may not be known at first.
 const ASKING: f64 = 3.0;
 /// The most agents walking the avenues.
@@ -87,7 +87,7 @@ impl Show {
         let (send, coming) = channel();
         let of = traits.clone();
         // Without a thread the show goes on without its machines.
-        let _ = std::thread::Builder::new().name("factory".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("armada".into()).spawn(move || {
             let path = route::fly_through(&of);
             let _ = send.send(World::new(of, &path, mode == Mode::Normal));
         });
@@ -95,7 +95,7 @@ impl Show {
     }
 }
 
-struct Factory {
+struct Armada {
     /// Seconds into the show.
     time: f64,
     tick: usize,
@@ -282,8 +282,8 @@ fn tiles_lit(map: [f64; 4], tiles: &[Tile]) -> Vec<Seen> {
 /// Only Ultra's shader has shadow maps to read, and so only it needs them.
 fn shader(mode: Mode) -> &'static str {
     match mode {
-        Mode::Ultra => concat!(include_str!("factory.wgsl"), include_str!("factory/shadows.wgsl")),
-        _ => concat!(include_str!("factory.wgsl"), "fn sun(p: vec3f, n: vec3f) -> f32 { return 1.0; }\n"),
+        Mode::Ultra => concat!(include_str!("armada.wgsl"), include_str!("armada/shadows.wgsl")),
+        _ => concat!(include_str!("armada.wgsl"), "fn sun(p: vec3f, n: vec3f) -> f32 { return 1.0; }\n"),
     }
 }
 
@@ -407,11 +407,11 @@ fn tiles_seen(c: &Camera, height: f64, tiles: &[Tile]) -> Vec<Seen> {
     seen
 }
 
-impl Factory {
-    fn new(fixed: Option<u32>, mode: Mode, seed: u64) -> Factory {
+impl Armada {
+    fn new(fixed: Option<u32>, mode: Mode, seed: u64) -> Armada {
         let mut rng = Rng::new(seed);
         let number = fixed.unwrap_or_else(|| (rng.next_u64() >> 32) as u32);
-        Factory {
+        Armada {
             time: 0.0,
             tick: 0,
             rng,
@@ -751,7 +751,7 @@ impl Factory {
                 self.cast(&c, near);
             }
         }
-        let draw_bays = |this: &mut Factory, seen_tile: &[Seen]| {
+        let draw_bays = |this: &mut Armada, seen_tile: &[Seen]| {
             if !(16.25..59.12).contains(&t) {
                 return;
             }
@@ -929,7 +929,7 @@ impl Factory {
     }
 }
 
-impl Module for Factory {
+impl Module for Armada {
     fn draw(&mut self, f: &Frame) {
         let w = (f.rect.width() / f.pixel()).round();
         let h = (f.rect.height() / f.pixel()).round();
@@ -1005,7 +1005,7 @@ impl Module for Factory {
     }
 }
 
-impl Factory {
+impl Armada {
     /// The opening's rectangles. Where there are no shaders a ring stands
     /// for the factory they lead to.
     fn plain(&self, f: &Frame) {

@@ -1,6 +1,6 @@
 // A factory seen from every distance: a flat plan, a street, and the mark
 // on its roofs. The first rows of b_scene are the frame's (`header` in
-// factory.rs writes them in this order), then what is its own. The instances
+// armada.rs writes them in this order), then what is its own. The instances
 // of each kind are in b_kept and never change. A draw takes a stretch of
 // them: vertex_index says which. Lengths are in units of the plan. Colours
 // are sRGB.

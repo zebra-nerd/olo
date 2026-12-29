@@ -1,7 +1,7 @@
 //! The screen saver modules of BeOS R5, redrawn for Olo: Blackness,
 //! BuyNow, Flip, Icons, Lens, Lissart, Message, Spiral, Spots, StringTheme
 //! and SuperString (the list in R5's ScreenSaver preferences), and Olo's
-//! own Factory, Night Shift, Orrery and Slipstream. Any of them can show the date and time.
+//! own Armada, Night Shift, Orrery and Slipstream. Any of them can show the date and time.
 //!
 //! A module draws a whole frame into a rect through a [`Canvas`], so the
 //! same code runs full screen in `olo-screensaver` and in the little
@@ -15,10 +15,10 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+mod armada;
 mod basic;
 mod clock_face;
 mod desktop;
-mod factory;
 pub mod geom;
 #[cfg(feature = "kit")]
 pub mod kit_canvas;
@@ -310,9 +310,9 @@ impl Info {
 
 /// Every module, in R5's order (by name), Olo's own among them.
 pub static MODULES: &[Info] = &[
+    armada::ARMADA,
     basic::BLACKNESS,
     basic::BUY_NOW,
-    factory::FACTORY,
     desktop::FLIP,
     basic::ICONS,
     desktop::LENS,
@@ -331,6 +331,11 @@ pub fn find(name: &str) -> Option<&'static Info> {
     // The first version of Orrery saved its name as "Olo".
     let name = if name == "Olo" { "Orrery" } else { name };
     MODULES.iter().find(|m| m.name == name)
+}
+
+/// What shows for a saved name: Blackness when there is no such module.
+pub fn find_or_blackness(name: &str) -> &'static Info {
+    find(name).unwrap_or(&basic::BLACKNESS)
 }
 
 /// A seed from the clock, for a fresh show each time.
@@ -407,9 +412,10 @@ mod tests {
     #[test]
     fn modules_are_r5s() {
         let names: Vec<&str> = MODULES.iter().map(|m| m.name).collect();
-        assert_eq!(names, ["Blackness", "BuyNow", "Factory", "Flip", "Icons", "Lens", "Lissart", "Message", "Night Shift", "Orrery", "Slipstream", "Spiral", "Spots", "StringTheme", "SuperString"]);
+        assert_eq!(names, ["Armada", "Blackness", "BuyNow", "Flip", "Icons", "Lens", "Lissart", "Message", "Night Shift", "Orrery", "Slipstream", "Spiral", "Spots", "StringTheme", "SuperString"]);
         assert!(find("SuperString").is_some_and(|m| m.about == "SuperString, by Jon Watte"));
         assert_eq!(find("Olo").unwrap().name, "Orrery");
+        assert_eq!(find_or_blackness("Nothing by this name").name, "Blackness");
     }
 
     /// app_server grabs the desktop for these by name (saver.rs

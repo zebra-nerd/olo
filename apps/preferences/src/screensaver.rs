@@ -243,7 +243,7 @@ const LIST_W: f32 = 150.0;
 
 fn modules(ui: &mut Ui, server: &Server, st: &mut State) {
     let ss = ui.s.screen_saver.clone();
-    let info = olo_screensavers::find(&ss.module).unwrap_or(&MODULES[0]);
+    let info = olo_screensavers::find_or_blackness(&ss.module);
     let options = ss.module_options();
     // The preview monitor: its screen draws the module, a frame each time
     // the display shows one, while the tab is open.
