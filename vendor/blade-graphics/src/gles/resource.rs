@@ -302,6 +302,7 @@ impl crate::traits::ResourceDevice for super::Context {
             None | Some(crate::TextureColor::TransparentBlack) => [0.0; 4],
             Some(crate::TextureColor::OpaqueBlack) => [0.0, 0.0, 0.0, 1.0],
             Some(crate::TextureColor::White) => [1.0; 4],
+            Some(crate::TextureColor::Custom(c)) => c,
         };
 
         let raw = unsafe { gl.create_sampler().unwrap() };

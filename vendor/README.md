@@ -3,16 +3,18 @@
 Crates here replace their crates.io release through `[patch.crates-io]`
 in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
 
-- **rav1d 1.1.0** (BSD-2-Clause), the AV1 decoder: its package on
-  crates.io leaves out `src/arm/asm-offsets.h`, which every arm64
-  assembly file of its `asm` feature includes, so on aarch64 the build
-  stopped (`fatal error: src/arm/asm-offsets.h: No such file or
-  directory`; memorysafety/rav1d#1449). The package as published (the
-  checksum Cargo.lock had, built from commit 782dab21, the `v1.1.0`
-  tag) with that one file added from the same commit, and its CI files
-  and `rust-toolchain.toml` left out. x86_64 assembles with nasm and
-  never read it. Upstream packages it since memorysafety/rav1d#1509
-  (merged 2026-10-27): drop this once a release after 1.1.0 is out.
+- **rav1d 1.1.0** (BSD-2-Clause), the AV1 decoder. We started with the
+  crates.io package matching the original `Cargo.lock` checksum and left
+  out its CI files and `rust-toolchain.toml`. The package omits
+  `src/arm/asm-offsets.h`, which the arm64 assembly needs when `asm` is
+  enabled (memorysafety/rav1d#1449). We added the header from the same
+  commit as the package (782dab21, tag `v1.1.0`). Upstream fixed the
+  omission in memorysafety/rav1d#1509 (merged 2026-10-27).
+
+  On x86 and x86_64, parallel `nasm-rs` jobs can return objects in
+  different orders. We sort the paths in `build.rs` before archiving
+  so the job count doesn't change the bytes of `librav1dasm.a`. Drop
+  this copy once a release includes the header and fixes the order.
 - **blocking 1.7.0** (Apache-2.0 OR MIT): an idle pool thread stopped
   only when there were more threads than the limit, and the limit is
   set to 500 when the first thread starts, so an idle thread never
@@ -185,6 +187,25 @@ in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
   `avc1.rs`, `hev1.rs` and `vp09.rs`, marked "Olo:") looks through the
   entry's boxes for it. Its sample-file doc example fails as published
   (the file isn't in the crate).
+  In `src/track.rs`, `read_sample` returns the timing error when a
+  readable packet has no `stts` entry. For fragmented files,
+  `src/mp4box/mvex.rs` keeps every `trex` and writes them back in an
+  `mvex` box. The writer used to label that box `mdia`. In `src/reader.rs`,
+  each track gets its default duration, flags and sample description by ID.
+  The reader records the start of each `moof` and the byte range of
+  each `mdat` payload.
+  `src/track.rs` uses the packet duration from `trun`, then the
+  fragment default from `tfhd`, then the track default. Sample reads
+  and Trim use the same duration runs and count ticks in 64 bits.
+  Preview builds its seek table from these runs. `sync_samples` uses
+  the same fragment flags as `read_sample` to locate key frames.
+  The reader checks each packet's address against its `mdat`, including
+  the signed run offset and the sizes of earlier packets. It reads sync
+  flags and composition offsets from the fragment. It requires explicit
+  packet sizes in `trun` and rejects ambiguous base addresses and tracks
+  with both initial samples and fragments. `src/mp4box/traf.rs` checks
+  that each child fits and flags a second `trun` in a `traf`. Only
+  reads of that track fail, so Trim can still copy the other tracks.
 - **taffy 0.9.0** (MIT): layout for a tree kept from one layout to the
   next went wrong when part of it was laid out again (a tree built anew
   for every frame never meets it; olo-interface keeps its tree). Two
@@ -409,13 +430,14 @@ and carries its licence:
   switch can invalidate a Vulkan swapchain without changing the window
   size. The local patch reports acquire and present outcomes separately,
   retires the old chain even if replacement fails, and locks the queue
-  during the idle wait. Metal and GLES report no Vulkan swapchain
-  status and fall back to sRGB for HDR10 requests.
-  The Interface Kit retries a missed repaint and
-  waits for new damage after a successful suboptimal frame. Check with
-  `jato test -p olo-interface --lib recovery::tests` and a fullscreen
-  transition with a static window. Drop this patch when upstream reports
-  those outcomes and handles failed replacement and teardown safely.
+  during the idle wait. It can also clear a target to any colour
+  (`TextureColor::Custom`). Metal and GLES report no Vulkan swapchain status
+  and fall back to sRGB for HDR10 requests. The Interface Kit retries a
+  missed repaint and waits for new damage after a successful suboptimal
+  frame. Check with `jato cargo test -p olo-interface --lib
+  recovery::tests` and a fullscreen transition with a static window.
+  Drop this patch when upstream reports those outcomes and handles
+  failed replacement and teardown safely.
 - **blade-util 0.3.0** (MIT, same authors): its buffer belt (per-frame
   GPU buffers): chunks are made a power of two in size, so a frame that
   grows reuses them rather than making a new one every frame (none is

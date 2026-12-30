@@ -604,6 +604,8 @@ pub enum TextureColor {
     TransparentBlack,
     OpaqueBlack,
     White,
+    /// Olo: any colour, to clear a colour target to (not a border).
+    Custom([f32; 4]),
 }
 
 #[derive(Debug, Default)]

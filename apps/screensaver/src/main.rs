@@ -112,13 +112,13 @@ impl View for Screen {
         view_canvas(|screen: &Screen, g, b| {
             g.set_cursor_style(CursorStyle::None, b);
             let mut module = screen.module.borrow_mut();
-            if module.animates() {
-                g.paint_again_within(0.0);
-            }
             let rect = olo_screensavers::Rect::from_min_max(pos2(f32::from(b.left()), f32::from(b.top())), pos2(f32::from(b.right()), f32::from(b.bottom())));
             let desktop = match &screen.desktop {
                 Desktop::Waiting(since) if since.elapsed() < DESKTOP_WAIT => {
                     g.paint_quad(olo_kit::fill(b, olo_kit::black()));
+                    if module.animates() {
+                        g.paint_again_within(0.0);
+                    }
                     return;
                 }
                 Desktop::Ready(image) => Some(image.clone()),
@@ -130,6 +130,9 @@ impl View for Screen {
             let canvas = KitCanvas::new(g, rect, desktop);
             module.draw(&Frame { canvas: &canvas, rect, dt });
             canvas.finish();
+            if module.animates() {
+                g.paint_again_within(module.rests());
+            }
         })
         .size_full()
     }
@@ -145,7 +148,7 @@ fn main() {
     // A session or install from before the rename (Tabula) carries on.
     olo_xdg::legacy::adopt();
     let (module, options, desktop) = args();
-    let info: &'static Info = olo_screensavers::find(&module).unwrap_or(&olo_screensavers::MODULES[0]);
+    let info: &'static Info = olo_screensavers::find_or_blackness(&module);
     olo_kit::run(APP_ID, move |app| {
         if !olo_kit::has_compositor() {
             // Nothing to draw on: nothing to do.
@@ -161,7 +164,7 @@ fn main() {
         for (index, output) in outputs.into_iter().enumerate() {
             let seed = olo_screensavers::seed() ^ screen_seed(&output, index);
             let options_for = options.clone();
-            let window = WindowOptions::new("Screen Saver", 1.0, 1.0).layer("screensaver", LayerShellLayer::Overlay, (true, true, true, true)).no_panel().layer_options(|l| {
+            let window = WindowOptions::new("Screen Saver", 1.0, 1.0).layer("screensaver", LayerShellLayer::Overlay, (true, true, true, true)).covers().layer_options(|l| {
                 // Over the Deskbar too.
                 l.exclusive_zone = -1;
                 l.keyboard = LayerKeyboard::OnDemand;

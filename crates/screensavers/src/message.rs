@@ -7,7 +7,7 @@ use crate::{Anchor, Color32, Frame, Info, Module, Opt, Rect, Rng, get_text, hsv,
 pub const MESSAGE: Info = Info {
     name: "Message",
     about: "Message, by Jon Watte",
-    options: &[Opt::Text { key: "text", label: "Text (empty for sayings)", default: "" }],
+    options: &[Opt::Text { key: "text", label: "Text (empty for sayings)", default: "", hint: "", note: "" }],
     uses_desktop: false,
     make: |o, seed| {
         let mut m = Message { rng: Rng::new(seed), custom: get_text(o, "text", "").trim().to_owned(), page: Page::default(), next: 0.0 };

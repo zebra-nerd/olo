@@ -243,7 +243,7 @@ const LIST_W: f32 = 150.0;
 
 fn modules(ui: &mut Ui, server: &Server, st: &mut State) {
     let ss = ui.s.screen_saver.clone();
-    let info = olo_screensavers::find(&ss.module).unwrap_or(&MODULES[0]);
+    let info = olo_screensavers::find_or_blackness(&ss.module);
     let options = ss.module_options();
     // The preview monitor: its screen draws the module, a frame each time
     // the display shows one, while the tab is open.
@@ -346,7 +346,8 @@ fn modules(ui: &mut Ui, server: &Server, st: &mut State) {
             ui.note("Works on a picture of the desktop.");
         }
     });
-    ui.add(div().flex_1().child(BBox::new("Module settings").children(settings)));
+    // (No wider than what is left: a note wraps.)
+    ui.add(div().flex_1().min_w_0().child(BBox::new("Module settings").children(settings)));
 }
 
 /// Module `module`'s option `key` set to `value` (an untouched module
@@ -373,13 +374,16 @@ fn option_ui(ui: &mut Ui, module: &'static str, opt: &Opt, opts: &Options) {
             let step = if whole { 1.0 } else { 0.05 };
             ui.slider(&format!("{module}-{key}"), v, min..=max, |s| s.step(step).label(label).value_text(text), move |s, v| set_option(s, module, key, v.to_string()));
         }
-        Opt::Text { key, label, default } => {
+        Opt::Text { key, label, default, hint, note } => {
             let v = olo_screensavers::get_text(opts, key, default).to_owned();
             ui.label(label);
             let id = format!("{module}-{key}");
-            ui.field(&id, &v, |f| f, move |s, v| set_option(s, module, key, v));
+            ui.field(&id, &v, |f| f.hint(hint), move |s, v| set_option(s, module, key, v));
             let control = ui.control_of(&id);
             ui.add(control);
+            if !note.is_empty() {
+                ui.note(note);
+            }
         }
     }
 }

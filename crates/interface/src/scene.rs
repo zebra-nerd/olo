@@ -2010,17 +2010,50 @@ impl From<ImageTriangle> for Primitive {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadeBlend {
     Opaque,
+    /// Opaque depth-writing draw that converts fragment alpha into MSAA sample
+    /// coverage when `samples > 1` (falls back to opaque alpha-discard at 1x).
+    AlphaToCoverage,
     Alpha,
     Additive,
 }
 
 /// One triangle list in a picture. Both entry points belong to its shader.
-#[derive(Clone, Copy, Debug)]
+/// `vertex_index` runs from `first`, so a draw can take a stretch of what
+/// the picture keeps. Neighbours with the same entry points share a pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShadeDraw {
     pub vertex: &'static str,
     pub fragment: &'static str,
+    pub first: u32,
     pub count: u32,
     pub blend: ShadeBlend,
+    /// When true, vertices come in four-corner quads drawn with a shared
+    /// index buffer (`count` and `first` are multiples of four).
+    pub quads: bool,
+}
+
+/// A draw a picture will come to, and the kind of picture it will be in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadeSoon {
+    pub draw: ShadeDraw,
+    pub depth: bool,
+    pub samples: u32,
+    pub fxaa: bool,
+    /// Whether that picture has shadows ([`ShadePicture::shadows`]).
+    pub shadowed: bool,
+    /// Whether it is one of the draws that cast them.
+    pub casts: bool,
+}
+
+/// What a picture's things cast their shadows into: square maps of depth,
+/// side by side in one texture, drawn before the picture. Its shader reads
+/// them as `t_shadow` through `s_shadow`, a comparison.
+#[derive(Clone, Debug, Default)]
+pub struct ShadeShadows {
+    /// Pixels to a map's side.
+    pub size: u32,
+    /// What each map draws. An empty fragment name draws depth alone.
+    pub maps: Vec<Box<[ShadeDraw]>>,
 }
 
 /// A frame made on the GPU from a program built into the application.
@@ -2028,8 +2061,35 @@ pub struct ShadeDraw {
 #[derive(Debug)]
 pub struct ShadePicture {
     pub shader: &'static str,
+    /// Device pixels to a side of one of its own: 1 draws at the
+    /// display's resolution, more draws fewer pixels and shows them as
+    /// hard squares.
+    pub pixel: u32,
+    /// Whether the picture needs a depth buffer. Flat 2D scenes skip it.
+    pub depth: bool,
+    /// Multisample count (1 = no MSAA; 2 or 4 resolves directly into the target).
+    pub samples: u32,
+    /// Apply a fullscreen FXAA pass when `samples == 1` and the picture renders
+    /// directly to the window.
+    pub fxaa: bool,
+    /// Optional explicit render resolution `[width, height]` instead of
+    /// dividing bounds by `pixel`. Scaled smoothly when `viewport_scale` is set.
+    pub render_size: Option<[u32; 2]>,
+    /// When true and `pixel > 1`, a full-screen sole picture renders straight
+    /// into a top-left sub-rectangle of the swapchain and lets the compositor
+    /// scale it up via `wp_viewport`.
+    pub viewport_scale: bool,
+    /// What it starts as, in sRGB: far cheaper than a draw that paints it.
+    pub ground: [f32; 3],
+    /// What stays the same from one frame to the next, as b_kept: copied
+    /// to the GPU once and kept for as long as frames come with it.
+    pub kept: Option<Arc<[[f32; 4]]>>,
     pub data: Box<[[f32; 4]]>,
     pub draws: Box<[ShadeDraw]>,
+    pub shadows: Option<ShadeShadows>,
+    /// Made ready on a thread of its own, so the first frame with one of
+    /// them doesn't wait for the driver to compile it.
+    pub soon: Box<[ShadeSoon]>,
 }
 
 #[derive(Clone, Debug)]

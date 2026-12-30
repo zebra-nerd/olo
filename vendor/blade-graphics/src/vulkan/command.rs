@@ -178,6 +178,7 @@ fn map_render_target(rt: &crate::RenderTarget) -> vk::RenderingAttachmentInfo<'s
                             float32: [0.0, 0.0, 0.0, 1.0],
                         },
                         crate::TextureColor::White => vk::ClearColorValue { float32: [1.0; 4] },
+                        crate::TextureColor::Custom(float32) => vk::ClearColorValue { float32 },
                     },
                 }
             } else {
@@ -362,6 +363,15 @@ impl super::CommandEncoder {
         label: &str,
         targets: crate::RenderTargetSet,
     ) -> super::RenderCommandEncoder {
+        self.render_area(label, targets, None)
+    }
+
+    pub fn render_area(
+        &mut self,
+        label: &str,
+        targets: crate::RenderTargetSet,
+        area: Option<[u32; 2]>,
+    ) -> super::RenderCommandEncoder {
         self.begin_pass(label);
 
         let mut target_size = [0u16; 2];
@@ -387,18 +397,13 @@ impl super::CommandEncoder {
             }
         }
 
-        let render_area = crate::ScissorRect {
-            x: 0,
-            y: 0,
-            w: target_size[0] as u32,
-            h: target_size[1] as u32,
-        }
-        .to_vk();
+        let [w, h] = area.unwrap_or([target_size[0] as u32, target_size[1] as u32]);
+        let render_area = crate::ScissorRect { x: 0, y: 0, w, h }.to_vk();
         let viewport = crate::Viewport {
             x: 0.0,
             y: 0.0,
-            w: target_size[0] as f32,
-            h: target_size[1] as f32,
+            w: w as f32,
+            h: h as f32,
             depth: 0.0..1.0,
         }
         .to_vk();

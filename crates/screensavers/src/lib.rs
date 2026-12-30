@@ -1,7 +1,7 @@
 //! The screen saver modules of BeOS R5, redrawn for Olo: Blackness,
 //! BuyNow, Flip, Icons, Lens, Lissart, Message, Spiral, Spots, StringTheme
 //! and SuperString (the list in R5's ScreenSaver preferences), and Olo's
-//! own Night Shift, Orrery and Slipstream. Any of them can show the date and time.
+//! own Armada, Night Shift, Orrery and Slipstream. Any of them can show the date and time.
 //!
 //! A module draws a whole frame into a rect through a [`Canvas`], so the
 //! same code runs full screen in `olo-screensaver` and in the little
@@ -12,9 +12,10 @@
 use std::{
     any::Any,
     collections::BTreeMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
+mod armada;
 mod basic;
 mod clock_face;
 mod desktop;
@@ -43,6 +44,7 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadeBlend {
     Opaque,
+    AlphaToCoverage,
     Alpha,
     Additive,
 }
@@ -51,8 +53,63 @@ pub enum ShadeBlend {
 pub struct ShadeDraw {
     pub vertex: &'static str,
     pub fragment: &'static str,
+    /// The first `vertex_index`.
+    pub first: u32,
     pub count: u32,
     pub blend: ShadeBlend,
+    /// Draw as indexed four-corner quads (`first` and `count` are multiples of four).
+    pub quads: bool,
+}
+
+/// A draw a scene will come to, and the kind of scene it will be in: made
+/// ready ahead, so no frame waits for its shaders.
+#[derive(Clone, Copy, Debug)]
+pub struct ShadeSoon {
+    pub draw: ShadeDraw,
+    pub depth: bool,
+    pub samples: u32,
+    pub fxaa: bool,
+    pub shadowed: bool,
+    pub casts: bool,
+}
+
+/// What a scene's things cast their shadows into: square maps of depth, side
+/// by side in `t_shadow`, which the scene's shaders read by `s_shadow`.
+#[derive(Clone, Copy)]
+pub struct Shadows<'a> {
+    pub size: u32,
+    /// What each map draws (an empty fragment name draws depth alone).
+    pub maps: &'a [Vec<ShadeDraw>],
+}
+
+/// A scene for [`Canvas::shade_scene`].
+#[derive(Clone, Copy)]
+pub struct Shading<'a> {
+    pub shader: &'static str,
+    /// Device pixels to the side of one of the scene's own, which are
+    /// hard squares from the middle of the picture out.
+    pub pixel: u32,
+    /// Whether the picture needs a depth buffer.
+    pub depth: bool,
+    /// Multisample count (1 for none; 2 or 4 when supported by the GPU).
+    pub samples: u32,
+    /// Apply fullscreen FXAA when `samples == 1` and rendered directly.
+    pub fxaa: bool,
+    /// Optional explicit render resolution `[width, height]` scaled smoothly.
+    pub render_size: Option<[u32; 2]>,
+    /// Render directly into a smaller swapchain sub-rectangle and let the
+    /// compositor scale it up when `pixel > 1` and nothing is drawn over it.
+    pub viewport_scale: bool,
+    /// What shows where nothing is drawn, in sRGB.
+    pub ground: [f32; 3],
+    /// Rows that stay the same from frame to frame, given to the GPU once
+    /// (b_kept).
+    pub kept: Option<&'a Arc<[[f32; 4]]>>,
+    /// This frame's own rows (b_scene).
+    pub data: &'a [[f32; 4]],
+    pub draws: &'a [ShadeDraw],
+    pub shadows: Option<Shadows<'a>>,
+    pub soon: &'a [ShadeSoon],
 }
 
 /// What a module draws with: a toolkit's painter, clipped to the frame.
@@ -61,7 +118,14 @@ pub struct ShadeDraw {
 pub trait Canvas {
     /// Draw a scene in the device pixels of `r` with the supplied WGSL
     /// program. The caller draws a simpler version on a canvas without it.
-    fn shade(&self, _r: Rect, _shader: &'static str, _data: &[[f32; 4]], _draws: &[ShadeDraw]) -> bool {
+    fn shade(&self, r: Rect, shader: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
+        self.shade_scene(
+            r,
+            &Shading { shader, pixel: 1, depth: true, samples: 1, fxaa: false, render_size: None, viewport_scale: false, ground: [0.0; 3], kept: None, data, draws, shadows: None, soon: &[] },
+        )
+    }
+    /// The same with larger pixels or with data that stays on the GPU.
+    fn shade_scene(&self, _r: Rect, _scene: &Shading) -> bool {
         false
     }
     fn rect_filled(&self, r: Rect, radius: f32, color: Color32);
@@ -187,6 +251,11 @@ pub trait Module: Send {
     fn animates(&self) -> bool {
         true
     }
+    /// Seconds from the last frame until the picture looks different, for
+    /// one that animates: 0 for the display's next frame.
+    fn rests(&self) -> f64 {
+        0.0
+    }
     /// Fade the picture and the time in together.
     fn opacity(&self) -> f32 {
         1.0
@@ -198,7 +267,9 @@ pub enum Opt {
     Check { key: &'static str, label: &'static str, default: bool },
     Choice { key: &'static str, label: &'static str, choices: &'static [&'static str], default: usize },
     Slider { key: &'static str, label: &'static str, min: f32, max: f32, default: f32 },
-    Text { key: &'static str, label: &'static str, default: &'static str },
+    /// `hint` shows in the field while it's empty, `note` under it. Either
+    /// can be empty.
+    Text { key: &'static str, label: &'static str, default: &'static str, hint: &'static str, note: &'static str },
 }
 
 /// Module settings as stored in Settings (strings, so any kind fits).
@@ -239,6 +310,7 @@ impl Info {
 
 /// Every module, in R5's order (by name), Olo's own among them.
 pub static MODULES: &[Info] = &[
+    armada::ARMADA,
     basic::BLACKNESS,
     basic::BUY_NOW,
     desktop::FLIP,
@@ -258,7 +330,14 @@ pub static MODULES: &[Info] = &[
 pub fn find(name: &str) -> Option<&'static Info> {
     // The first version of Orrery saved its name as "Olo".
     let name = if name == "Olo" { "Orrery" } else { name };
+    // Private build: its first packages called Armada "Factory".
+    let name = if name == "Factory" { "Armada" } else { name };
     MODULES.iter().find(|m| m.name == name)
+}
+
+/// What shows for a saved name: Blackness when there is no such module.
+pub fn find_or_blackness(name: &str) -> &'static Info {
+    find(name).unwrap_or(&basic::BLACKNESS)
 }
 
 /// A seed from the clock, for a fresh show each time.
@@ -335,9 +414,10 @@ mod tests {
     #[test]
     fn modules_are_r5s() {
         let names: Vec<&str> = MODULES.iter().map(|m| m.name).collect();
-        assert_eq!(names, ["Blackness", "BuyNow", "Flip", "Icons", "Lens", "Lissart", "Message", "Night Shift", "Orrery", "Slipstream", "Spiral", "Spots", "StringTheme", "SuperString"]);
+        assert_eq!(names, ["Armada", "Blackness", "BuyNow", "Flip", "Icons", "Lens", "Lissart", "Message", "Night Shift", "Orrery", "Slipstream", "Spiral", "Spots", "StringTheme", "SuperString"]);
         assert!(find("SuperString").is_some_and(|m| m.about == "SuperString, by Jon Watte"));
         assert_eq!(find("Olo").unwrap().name, "Orrery");
+        assert_eq!(find_or_blackness("Nothing by this name").name, "Blackness");
     }
 
     /// app_server grabs the desktop for these by name (saver.rs
@@ -373,14 +453,14 @@ mod tests {
     struct Count(std::cell::Cell<usize>, std::cell::RefCell<Vec<Shaded>>, std::cell::RefCell<Vec<String>>, bool, f32);
 
     impl Canvas for Count {
-        fn shade(&self, _: Rect, source: &'static str, data: &[[f32; 4]], draws: &[ShadeDraw]) -> bool {
+        fn shade_scene(&self, _: Rect, &Shading { shader: source, kept, data, draws, .. }: &Shading) -> bool {
             // A broken shader would take down both Preferences and the
             // full screen saver. Validate as Blade does before binding.
             use naga::{
                 ShaderStage,
                 valid::{Capabilities, ValidationFlags, Validator},
             };
-            assert!(data.iter().flatten().all(|f| f.is_finite()));
+            assert!(data.iter().chain(kept.into_iter().flat_map(|k| k.iter())).flatten().all(|f| f.is_finite()));
             let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|err| panic!("{}", err.emit_to_string(source)));
             Validator::new(ValidationFlags::all() - ValidationFlags::BINDINGS, Capabilities::empty()).validate(&module).unwrap();
             for d in draws {
